@@ -6,20 +6,62 @@ set -euo pipefail
 
 # Print usage instructions
 usage() {
-  echo "Usage: $0 <user@host> <remote-path> <remote-name>"
-  echo "Example: $0 user@server.com /var/www/my-project production"
-  exit 1
+  cat <<EOF
+Usage: $(basename "$0") [OPTIONS] <user@host> <remote-path> <remote-name>
+
+Initialize a non-bare Git repository on a remote host over SSH (configured with
+receive.denyCurrentBranch=updateInstead) and add/update it as a local Git remote.
+
+Arguments:
+  <user@host>    SSH destination (e.g., user@server.com)
+  <remote-path>  Directory path on the remote host to initialize
+  <remote-name>  Name of the Git remote to configure locally
+
+Options:
+  -h, --help     Show this help message and exit
+
+Example:
+  $(basename "$0") user@server.com /var/www/my-project production
+EOF
 }
 
-# 1. Check arguments
-if [ "$#" -ne 3 ]; then
+# 1. Parse options and check arguments
+POSITIONAL_ARGS=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    --)
+      shift
+      while [ "$#" -gt 0 ]; do
+        POSITIONAL_ARGS+=("$1")
+        shift
+      done
+      break
+      ;;
+    -*)
+      echo "❌ Error: Unknown option '$1'." >&2
+      usage >&2
+      exit 1
+      ;;
+    *)
+      POSITIONAL_ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
+
+if [ "${#POSITIONAL_ARGS[@]}" -ne 3 ]; then
   echo "❌ Error: Invalid number of arguments." >&2
-  usage
+  usage >&2
+  exit 1
 fi
 
-REMOTE_HOST="$1"
-REMOTE_PATH="$2"
-REMOTE_NAME="$3"
+REMOTE_HOST="${POSITIONAL_ARGS[0]}"
+REMOTE_PATH="${POSITIONAL_ARGS[1]}"
+REMOTE_NAME="${POSITIONAL_ARGS[2]}"
 
 # 2. Verify we are running inside a local Git repository
 if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
