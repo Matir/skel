@@ -1,6 +1,8 @@
 #!/bin/bash
 # A robust wrapper for ssh-keygen to sign and verify files.
 
+set -uo pipefail
+
 # --- Color Codes for Output ---
 COLOR_RED='\033[0;31m'
 COLOR_GREEN='\033[0;32m'
@@ -14,8 +16,9 @@ DEFAULT_NAMESPACE="file"
 
 # --- Usage Message ---
 usage() {
+  local exit_code="${1:-1}"
   cat << EOF
-Usage: $(basename "$0") <sign|verify> [OPTIONS] [FILE]
+Usage: $(basename "$0") <sign|verify> [OPTIONS] [--] [FILE]
 
 A wrapper for 'ssh-keygen -Y' to simplify file signing and verification.
 
@@ -49,19 +52,27 @@ EXAMPLE USAGE:
   cat release.tar.gz | $(basename "$0") verify -f ./my_signers -I other@example.com -s release.tar.gz.sig
 
 EOF
-  exit 1
+  exit "${exit_code}"
 }
 
 # --- Helper for error messages ---
 error() {
-  echo -e "${COLOR_RED}Error: $1${COLOR_NONE}" >&2
+  printf '%bError: %s%b\n' "${COLOR_RED}" "$1" "${COLOR_NONE}" >&2
   exit 1
 }
 
 # --- Main Script Logic ---
 
+if [[ $# -eq 0 ]]; then
+  usage 1
+fi
+
+if [[ "$1" == "-h" || "$1" == "--help" ]]; then
+  usage 0
+fi
+
 if [[ "$1" != "sign" && "$1" != "verify" ]]; then
-  usage
+  usage 1
 fi
 
 SUBCOMMAND=$1
@@ -70,7 +81,7 @@ shift # Consume the subcommand
 # --- Argument Parsing and Validation ---
 
 # Separate arguments from the file to be signed
-declare -a remaining_args
+declare -a remaining_args=()
 file_to_sign=""
 f_provided=false
 n_provided=false
@@ -92,19 +103,31 @@ while [[ "$#" -gt 0 ]]; do
       shift 2
       ;;
     -I)
+      [[ "$SUBCOMMAND" != "verify" ]] && error "Option -I is only valid for 'verify'."
       [[ -z "${2:-}" ]] && error "Option -I requires an argument."
       remaining_args+=("-I" "$2")
       I_provided=true
       shift 2
       ;;
     -s)
+      [[ "$SUBCOMMAND" != "verify" ]] && error "Option -s is only valid for 'verify'."
       [[ -z "${2:-}" ]] && error "Option -s requires an argument."
       remaining_args+=("-s" "$2")
       s_provided=true
       shift 2
       ;;
     -h|--help)
-      usage
+      usage 0
+      ;;
+    --)
+      shift
+      while [[ "$#" -gt 0 ]]; do
+        if [[ -n "$file_to_sign" ]]; then
+          error "Unexpected positional argument '$1' (already specified '$file_to_sign')."
+        fi
+        file_to_sign="$1"
+        shift
+      done
       ;;
     -*)
       error "Unknown option: $1"
@@ -124,7 +147,9 @@ declare -a CMD_ARGS
 CMD_ARGS=("ssh-keygen" "-Y" "$SUBCOMMAND")
 
 # Append all the flag-based arguments (-f, -n, -I, -s)
-CMD_ARGS+=("${remaining_args[@]}")
+if [[ ${#remaining_args[@]} -gt 0 ]]; then
+  CMD_ARGS+=("${remaining_args[@]}")
+fi
 
 if [[ "$SUBCOMMAND" == "sign" ]]; then
   if [[ -z "$file_to_sign" ]]; then
@@ -145,7 +170,7 @@ if [[ "$SUBCOMMAND" == "sign" ]]; then
   fi
   
   # The file to sign MUST be the last argument for ssh-keygen
-  CMD_ARGS+=("$file_to_sign")
+  CMD_ARGS+=("--" "$file_to_sign")
 
 elif [[ "$SUBCOMMAND" == "verify" ]]; then
   if [[ -n "$file_to_sign" ]]; then
@@ -176,13 +201,11 @@ fi
 
 # --- Execute and Report ---
 
-# We capture the output and stderr to show it to the user
-if output=$("${CMD_ARGS[@]}" 2>&1); then
-  echo -e "${COLOR_GREEN}Success:${COLOR_NONE}"
-  echo "$output"
+# Run ssh-keygen directly so interactive passphrase prompts work cleanly
+if "${CMD_ARGS[@]}"; then
+  printf '%bSuccess.%b\n' "${COLOR_GREEN}" "${COLOR_NONE}"
   exit 0
 else
-  echo -e "${COLOR_RED}Command Failed:${COLOR_NONE}"
-  echo "$output" >&2
+  printf '%bCommand Failed.%b\n' "${COLOR_RED}" "${COLOR_NONE}" >&2
   exit 1
 fi

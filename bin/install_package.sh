@@ -2,15 +2,17 @@
 
 # Attempt to install packages regardless of OS
 
-set -ue
-
 is_sourced() {
   if [ -n "${ZSH_VERSION:-}" ]; then
-      case $ZSH_EVAL_CONTEXT in *:file:*) return 0;; esac
-  else  # Add additional POSIX-compatible shell names here, if needed.
-      case ${0##*/} in dash|-dash|bash|-bash|ksh|-ksh|sh|-sh) return 0;; esac
+    case "${ZSH_EVAL_CONTEXT:-}" in *:file*) return 0 ;; esac
+    return 1
+  elif [ -n "${BASH_VERSION:-}" ]; then
+    [ "${BASH_SOURCE[0]}" != "${0}" ]
+    return $?
+  else
+    case "${0##*/}" in dash|-dash|ksh|-ksh|sh|-sh) return 0 ;; esac
+    return 1
   fi
-  return 1  # NOT sourced.
 }
 
 # Format is <apt name>:<manager>:<alternate name>
@@ -25,63 +27,79 @@ EOF
 package_alias() {
   local manager="$1"
   local package="$2"
-  local alias=$(echo "$PACKAGE_ALIASES" | \
+  local alias_name
+  alias_name=$(printf '%s\n' "$PACKAGE_ALIASES" | \
     awk -F: -v manager="${manager}" -v package="${package}" \
     '$1 == package && $2 == manager { print $3 }' 2>/dev/null)
-  echo "${alias:-${package}}"
+  printf '%s\n' "${alias_name:-${package}}"
 }
 
 install_package() {
-  local package="$1"
+  local package="${1:-}"
+  if [ -z "$package" ]; then
+    echo "Error: Package name required." >&2
+    return 1
+  fi
 
   # Check for apt-get
-  if command -v apt-get &> /dev/null; then
+  if command -v apt-get >/dev/null 2>&1; then
     package=$(package_alias apt "${package}")
-    if [ "$package" == "-" ] ; then
-      echo "Package not available on this platform"
+    if [ "$package" = "-" ] ; then
+      echo "Package not available on this platform" >&2
       return 1
     fi
     echo "Installing '$package' using apt-get..."
     sudo apt-get install -y -- "$package"
-    return 0
-  elif command -v yum &> /dev/null; then
+    return $?
+  elif command -v dnf >/dev/null 2>&1; then
+    package=$(package_alias dnf "${package}")
+    if [ "$package" = "-" ] ; then
+      echo "Package not available on this platform" >&2
+      return 1
+    fi
+    echo "Installing '$package' using dnf..."
+    sudo dnf install -y -- "$package"
+    return $?
+  elif command -v yum >/dev/null 2>&1; then
     package=$(package_alias yum "${package}")
-    if [ "$package" == "-" ] ; then
-      echo "Package not available on this platform"
+    if [ "$package" = "-" ] ; then
+      echo "Package not available on this platform" >&2
       return 1
     fi
     echo "Installing '$package' using yum..."
     sudo yum install -y -- "$package"
-    return 0
-  elif command -v pacman &> /dev/null; then
+    return $?
+  elif command -v pacman >/dev/null 2>&1; then
     package=$(package_alias pacman "${package}")
-    if [ "$package" == "-" ] ; then
-      echo "Package not available on this platform"
+    if [ "$package" = "-" ] ; then
+      echo "Package not available on this platform" >&2
       return 1
     fi
     echo "Installing '$package' using pacman..."
-    sudo pacman -S -- "$package"
-    return 0
+    sudo pacman -S --needed --noconfirm -- "$package"
+    return $?
   # For macOS, assume Homebrew is installed
-  elif command -v brew &> /dev/null; then
+  elif command -v brew >/dev/null 2>&1; then
     package=$(package_alias brew "${package}")
-    if [ "$package" == "-" ] ; then
-      echo "Package not available on this platform"
+    if [ "$package" = "-" ] ; then
+      echo "Package not available on this platform" >&2
       return 1
     fi
     echo "Installing '$package' using Homebrew..."
     brew install -- "$package"
-    return 0
+    return $?
   else
-    echo "Error: No suitable package manager found."
+    echo "Error: No suitable package manager found." >&2
     return 1
   fi
 }
 
 is_sourced || {
+  set -ue
+
   # Get the package name from the command line argument
-  if [ $# -eq 0 ]; then
-    echo "Usage: $0 <package_name>"
+  if [ "$#" -eq 0 ]; then
+    echo "Usage: $0 <package_name>" >&2
     exit 1
   fi
 

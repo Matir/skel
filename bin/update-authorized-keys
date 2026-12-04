@@ -23,7 +23,9 @@ set -o pipefail
 
 CLEANUP_FILES=()
 cleanup() {
-    rm -rf "${CLEANUP_FILES[@]}"
+    if [[ ${#CLEANUP_FILES[@]} -gt 0 ]]; then
+        rm -rf "${CLEANUP_FILES[@]}"
+    fi
 }
 trap cleanup EXIT
 
@@ -34,6 +36,8 @@ BEGIN_MARKER="# BEGIN UPDATE-AUTHORIZED-KEYS"
 END_MARKER="# END UPDATE-AUTHORIZED-KEYS"
 
 # State
+PRIMARY_DIR=""
+EXTRA_DIRS=()
 SOURCE_DIRS=()
 TARGET_FILE="${DEFAULT_TARGET}"
 DRY_RUN=0
@@ -54,7 +58,8 @@ EOF
 
 run_self_test() {
     echo "Running self-test..."
-    local test_root=$(mktemp -d)
+    local test_root
+    test_root=$(mktemp -d)
     CLEANUP_FILES+=("${test_root}")
     
     local d1="${test_root}/d1"
@@ -84,7 +89,8 @@ EOF
     # Pipe "y" to handle the TTY check if we are not in a TTY during test
     echo "y" | "$0" --dir "${d1}" --extra-dir "${d2}" --target "${target}" > /dev/null
     
-    local content=$(cat "${target}")
+    local content
+    content=$(cat "${target}")
     
     echo -n "Check markers... "
     if [[ "${content}" == *"${BEGIN_MARKER}"* && "${content}" == *"${END_MARKER}"* ]]; then echo "OK"; else echo "FAIL"; exit 1; fi
@@ -99,7 +105,8 @@ EOF
     if grep -q "manual" "${target}"; then echo "OK"; else echo "FAIL"; exit 1; fi
     
     echo -n "Check manual key filtering... "
-    local manual_count=$(grep -c "${key1}" "${target}")
+    local manual_count
+    manual_count=$(grep -c "${key1}" "${target}")
     # key1 appears twice in managed block (once plain, once with long opt) 
     # and it was in manual block. The manual one should be removed.
     # So we expect 2 occurrences in the final file (both in managed block).
@@ -108,8 +115,10 @@ EOF
     echo -n "Check masking... "
     if ! grep -q "masked" "${target}"; then echo "OK"; else echo "FAIL"; exit 1; fi
 
-    echo -n "Check user comment preservation... "
-    if grep -q "This is a manual annotation for key1" "${target}"; then echo "OK"; else echo "FAIL"; exit 1; fi
+    echo -n "Check user comment preservation (not duplicated)... "
+    local comment_count
+    comment_count=$(grep -c "This is a manual annotation for key1" "${target}")
+    if [[ ${comment_count} -eq 1 ]]; then echo "OK"; else echo "FAIL (Found ${comment_count} occurrences, expected 1)"; exit 1; fi
 
     echo "Self-test passed successfully!"
     exit 0
@@ -118,13 +127,13 @@ EOF
 # Parse arguments
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --dir) 
+        --dir)
             [[ -z "${2:-}" ]] && { echo "Error: --dir requires an argument" >&2; exit 1; }
-            SOURCE_DIRS+=("$2"); shift 2 ;;
-        --extra-dir) 
+            PRIMARY_DIR="$2"; shift 2 ;;
+        --extra-dir)
             [[ -z "${2:-}" ]] && { echo "Error: --extra-dir requires an argument" >&2; exit 1; }
-            SOURCE_DIRS+=("$2"); shift 2 ;;
-        --target) 
+            EXTRA_DIRS+=("$2"); shift 2 ;;
+        --target)
             [[ -z "${2:-}" ]] && { echo "Error: --target requires an argument" >&2; exit 1; }
             TARGET_FILE="$2"; shift 2 ;;
         --dry-run) DRY_RUN=1; shift ;;
@@ -134,13 +143,55 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ ${#SOURCE_DIRS[@]} -eq 0 ]]; then
-    SOURCE_DIRS+=("${DEFAULT_DIR}")
+SOURCE_DIRS=("${PRIMARY_DIR:-${DEFAULT_DIR}}")
+if [[ ${#EXTRA_DIRS[@]} -gt 0 ]]; then
+    SOURCE_DIRS+=("${EXTRA_DIRS[@]}")
 fi
 
-mkdir -p "$(dirname "${TARGET_FILE}")"
-TMP_FILE=$(mktemp)
+TARGET_DIR="$(dirname "${TARGET_FILE}")"
+if [[ ${DRY_RUN} -eq 1 ]]; then
+    TMP_FILE=$(mktemp)
+else
+    if [[ ! -d "${TARGET_DIR}" ]]; then
+        mkdir -p "${TARGET_DIR}"
+        chmod 0700 "${TARGET_DIR}"
+    fi
+    TMP_FILE=$(mktemp "${TARGET_DIR}/.authorized_keys.XXXXXX")
+fi
 CLEANUP_FILES+=("${TMP_FILE}")
+
+# Reusable AWK function to extract the key signature: [options] <key-type> <base64>
+# Respects quoted options containing spaces or key-type substrings.
+# shellcheck disable=SC2016
+AWK_SIG_FUNC='
+function extract_sig(line,    i, c, in_q, esc, len, rest, tok1, a) {
+    sub(/^[[:space:]]+/, "", line)
+    len = length(line)
+    if (len == 0) return ""
+    in_q = 0; esc = 0; i = 1
+    while (i <= len) {
+        c = substr(line, i, 1)
+        if (esc) { esc = 0 }
+        else if (c == "\\" && in_q) { esc = 1 }
+        else if (c == "\"") { in_q = !in_q }
+        else if (!in_q && (c == " " || c == "\t")) { break }
+        i++
+    }
+    tok1 = substr(line, 1, i - 1)
+    rest = substr(line, i)
+    sub(/^[[:space:]]+/, "", rest)
+    if (tok1 ~ /^(ssh-|ecdsa-|sk-)/) {
+        split(rest, a, /[[:space:]]+/)
+        if (a[1] != "") return tok1 " " a[1]
+        return ""
+    }
+    split(rest, a, /[[:space:]]+/)
+    if (a[1] ~ /^(ssh-|ecdsa-|sk-)/ && a[2] != "") {
+        return tok1 " " a[1] " " a[2]
+    }
+    return line
+}
+'
 
 # Build a map of key-signature -> user comments from the existing target file.
 # Comments above keys are preserved into the managed block (# Source: lines are excluded).
@@ -148,7 +199,7 @@ CLEANUP_FILES+=("${TMP_FILE}")
 USER_COMMENTS_FILE=$(mktemp)
 CLEANUP_FILES+=("${USER_COMMENTS_FILE}")
 if [[ -f "${TARGET_FILE}" ]]; then
-    awk -v begin="${BEGIN_MARKER}" -v end="${END_MARKER}" '
+    awk -v begin="${BEGIN_MARKER}" -v end="${END_MARKER}" "${AWK_SIG_FUNC}"'
     BEGIN { pending="" }
     $0 == begin { pending=""; next }
     $0 == end   { pending=""; next }
@@ -159,15 +210,7 @@ if [[ -f "${TARGET_FILE}" ]]; then
     }
     /^[[:space:]]*$/ { pending=""; next }
     {
-        n = split($0, parts, " ")
-        sig = ""
-        for (i=1; i<=n; i++) {
-            sig = (sig == "" ? parts[i] : sig " " parts[i])
-            if (parts[i] ~ /^(ssh-|ecdsa-|sk-)/ && i < n) {
-                sig = sig " " parts[i+1]
-                break
-            }
-        }
+        sig = extract_sig($0)
         if (sig != "" && pending != "") {
             print sig "\t" pending
         }
@@ -182,10 +225,10 @@ collect_keys() {
         if [[ ! -d "${dir}" ]]; then continue; fi
         # Use a glob to avoid parsing ls
         for file in "${dir}"/*; do
-            [[ ! -e "${file}" ]] && continue
-            [[ ! -f "${file}" || ! -s "${file}" ]] && continue
+            [[ ! -e "${file}" && ! -L "${file}" ]] && continue
             if [[ -L "${file}" && "$(readlink "${file}")" == "/dev/null" ]]; then continue; fi
-            while read -r line; do
+            [[ ! -f "${file}" || ! -s "${file}" ]] && continue
+            while IFS= read -r line || [[ -n "${line}" ]]; do
                 [[ -z "${line}" || "${line}" =~ ^[[:space:]]*# ]] && continue
                 # Use a specific delimiter that is unlikely to be in the key or filename
                 # If using tabs, ensure we only split on the first one in AWK
@@ -195,8 +238,7 @@ collect_keys() {
     done
 }
 
-# Use a HEREDOC for the complex AWK script to avoid shell interpolation issues
-MANAGED_BLOCK=$(collect_keys "${SOURCE_DIRS[@]}" | awk -F'\t' -v user_comments_file="${USER_COMMENTS_FILE}" '
+MANAGED_BLOCK=$(collect_keys "${SOURCE_DIRS[@]}" | awk -F'\t' -v user_comments_file="${USER_COMMENTS_FILE}" "${AWK_SIG_FUNC}"'
 BEGIN {
     while ((getline line < user_comments_file) > 0) {
         tab = index(line, "\t")
@@ -213,27 +255,17 @@ BEGIN {
     source = substr($0, 1, tab_idx - 1)
     full_line = substr($0, tab_idx + 1)
 
-    # Signature detection: all options + key type + key data
-    # (Excludes the comment at the end)
-    n = split(full_line, parts, " ")
-    sig = ""
-    for (i=1; i<=n; i++) {
-        sig = (sig == "" ? parts[i] : sig " " parts[i])
-        # A key line is [options] <type> <base64> [comment]
-        # We stop after the base64 part. Key types start with known prefixes.
-        if (parts[i] ~ /^(ssh-|ecdsa-|sk-)/ && i < n) {
-            sig = sig " " parts[i+1]
-            break
-        }
-    }
-    # Fallback if no key type found (should not happen with valid keys)
+    sig = extract_sig(full_line)
     if (sig == "") sig = full_line
 
     if (!(sig in keys)) {
         keys[sig] = full_line
         order[++count] = sig
     }
-    sources[sig] = (sources[sig] ? sources[sig] ", " : "") source
+    if (!((sig SUBSEP source) in seen_sources)) {
+        seen_sources[sig SUBSEP source] = 1
+        sources[sig] = (sources[sig] ? sources[sig] ", " : "") source
+    }
 }
 END {
     for (i=1; i<=count; i++) {
@@ -261,60 +293,72 @@ fi
 
 MANAGED_SIGS_TMP=$(mktemp)
 CLEANUP_FILES+=("${MANAGED_SIGS_TMP}")
-echo "${MANAGED_BLOCK}" | awk '/^[^#]/ {
-    n = split($0, parts, " ")
-    sig = ""
-    for (i=1; i<=n; i++) {
-        sig = (sig == "" ? parts[i] : sig " " parts[i])
-        if (parts[i] ~ /^(ssh-|ecdsa-|sk-)/ && i < n) {
-            sig = sig " " parts[i+1]
-            break
-        }
-    }
-    if (sig != "") print sig
-}' > "${MANAGED_SIGS_TMP}"
+if [[ -n "${MANAGED_BLOCK}" ]]; then
+    printf '%s\n' "${MANAGED_BLOCK}" | awk "${AWK_SIG_FUNC}"'
+    /^[^#]/ {
+        sig = extract_sig($0)
+        if (sig != "") print sig
+    }' > "${MANAGED_SIGS_TMP}"
+fi
 
-FINAL_MANUAL_KEYS=$(echo "${MANUAL_KEYS}" | awk -v sigs_file="${MANAGED_SIGS_TMP}" '
-BEGIN {
-    while ((getline line < sigs_file) > 0) {
-        managed[line] = 1
+FINAL_MANUAL_KEYS=""
+if [[ -n "${MANUAL_KEYS}" ]]; then
+    FINAL_MANUAL_KEYS=$(printf '%s\n' "${MANUAL_KEYS}" | awk -v sigs_file="${MANAGED_SIGS_TMP}" "${AWK_SIG_FUNC}"'
+    BEGIN {
+        while ((getline line < sigs_file) > 0) {
+            managed[line] = 1
+        }
+        close(sigs_file)
+        pending = ""
     }
-    close(sigs_file)
-}
-{
-    if ($0 ~ /^[[:space:]]*$/ || $0 ~ /^[[:space:]]*#/) {
-        print $0
-        next
-    }
-    n = split($0, parts, " ")
-    sig = ""
-    for (i=1; i<=n; i++) {
-        sig = (sig == "" ? parts[i] : sig " " parts[i])
-        if (parts[i] ~ /^(ssh-|ecdsa-|sk-)/ && i < n) {
-            sig = sig " " parts[i+1]
-            break
+    function flush_pending(    n, j, arr) {
+        if (pending != "") {
+            n = split(pending, arr, SUBSEP)
+            for (j=1; j<=n; j++) print arr[j]
+            pending = ""
         }
     }
-    if (!(sig in managed)) {
-        print $0
+    {
+        if ($0 ~ /^[[:space:]]*#/) {
+            pending = (pending == "" ? $0 : pending SUBSEP $0)
+            next
+        }
+        if ($0 ~ /^[[:space:]]*$/) {
+            flush_pending()
+            print $0
+            next
+        }
+        sig = extract_sig($0)
+        if (!(sig in managed)) {
+            flush_pending()
+            print $0
+        } else {
+            # Comments attached to promoted managed keys were moved into the managed block
+            pending = ""
+        }
     }
-}')
+    END {
+        flush_pending()
+    }')
+fi
 rm -f "${MANAGED_SIGS_TMP}"
 
 {
     if [[ -n "${MANAGED_BLOCK}" ]]; then
-        echo "${BEGIN_MARKER}"
-        echo "${MANAGED_BLOCK}"
-        echo "${END_MARKER}"
+        printf '%s\n' "${BEGIN_MARKER}"
+        printf '%s\n' "${MANAGED_BLOCK}"
+        printf '%s\n' "${END_MARKER}"
     fi
-    echo "${FINAL_MANUAL_KEYS}"
+    if [[ -n "${FINAL_MANUAL_KEYS}" ]]; then
+        printf '%s\n' "${FINAL_MANUAL_KEYS}"
+    fi
 } > "${TMP_FILE}"
 
 echo "Validating proposed changes..."
 VALID=1
-while read -r line; do
+while IFS= read -r line || [[ -n "${line}" ]]; do
     [[ -z "${line}" || "${line}" =~ ^[[:space:]]*# ]] && continue
-    if ! echo "${line}" | ssh-keygen -l -f - >/dev/null 2>&1; then
+    if ! printf '%s\n' "${line}" | ssh-keygen -l -f - >/dev/null 2>&1; then
         echo "ERROR: Invalid SSH key detected: ${line}" >&2
         VALID=0
     fi
@@ -330,6 +374,11 @@ fi
 if [[ ${VALID} -eq 0 ]]; then
     echo "Validation failed. Aborting." >&2
     exit 1
+fi
+
+if [[ -f "${TARGET_FILE}" ]] && cmp -s "${TARGET_FILE}" "${TMP_FILE}"; then
+    echo "No changes needed."
+    exit 0
 fi
 
 if [[ -f "${TARGET_FILE}" ]]; then

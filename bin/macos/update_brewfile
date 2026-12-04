@@ -9,8 +9,10 @@ import difflib
 
 import tempfile
 
-# Regex to match brew/cask/tap/mas lines
-PKG_RE = re.compile(r'^\s*(brew|cask|tap|mas)\s+["\']([^"\']+)["\'](.*)$')
+# Regex to match brew/cask/tap/mas/vscode lines
+PKG_RE = re.compile(r'^\s*(brew|cask|tap|mas|vscode)\s+["\']([^"\']+)["\'](.*)$')
+TRAILING_COND_RE = re.compile(r'(?:^|\s)(?:if|unless)\s+')
+BLOCK_DO_RE = re.compile(r'(?:^|\s)do(?:\s*\|[^|]*\|)?\s*(?:#.*)?$')
 
 def colorize_diff(lines):
     for line in lines:
@@ -35,8 +37,8 @@ class PackageEntry(Entry):
         self.comments = comments or []
 
     def sort_key(self):
-        order = {'tap': 0, 'brew': 1, 'cask': 2, 'mas': 3}
-        return (order.get(self.pkg_type, 4), self.name)
+        order = {'tap': 0, 'brew': 1, 'cask': 2, 'mas': 3, 'vscode': 4}
+        return (order.get(self.pkg_type, 5), self.name)
 
     def to_lines(self):
         res = list(self.comments)
@@ -67,8 +69,8 @@ def get_repo_root():
                                        cwd=script_dir,
                                        stderr=subprocess.STDOUT).decode().strip()
         return root
-    except subprocess.CalledProcessError:
-        # If not in a git repo, go up 2 levels from script_dir (bin/macos/)
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        # If not in a git repo or git is unavailable, go up 2 levels from script_dir (bin/macos/)
         return os.path.abspath(os.path.join(script_dir, '..', '..'))
 
 def get_ignore_list(repo_root):
@@ -101,9 +103,34 @@ def get_current_packages(args):
     try:
         output = subprocess.check_output(cmd, env=env, stderr=subprocess.DEVNULL).decode()
         return output.splitlines()
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, FileNotFoundError):
         print("Error: 'brew bundle dump' failed. Is homebrew installed?", file=sys.stderr)
         sys.exit(1)
+
+def has_trailing_conditional(options):
+    """Checks if package options contain a trailing Ruby `if` or `unless` modifier outside quotes/comments."""
+    # Strip trailing comment outside quotes and ignore quoted strings
+    unquoted = []
+    in_quote = None
+    escaped = False
+    for ch in options:
+        if escaped:
+            escaped = False
+            continue
+        if in_quote:
+            if ch == '\\':
+                escaped = True
+            elif ch == in_quote:
+                in_quote = None
+        else:
+            if ch in ('"', "'"):
+                in_quote = ch
+            elif ch == '#':
+                break
+            else:
+                unquoted.append(ch)
+    return bool(TRAILING_COND_RE.search("".join(unquoted)))
+
 
 def parse_brewfile(content):
     """
@@ -122,8 +149,16 @@ def parse_brewfile(content):
 
     for i, line in enumerate(lines):
         stripped = line.strip()
-        if stripped.startswith(('if ', 'unless ', 'case ', 'def ', 'begin ')) and not stripped.endswith('; end'):
-            if first_conditional_idx == -1:
+        if stripped.startswith('#'):
+            continue
+
+        opens_block = (
+            stripped.startswith(('if ', 'unless ', 'case ', 'def ', 'begin '))
+            and not stripped.endswith('; end')
+        )
+        opens_do = in_conditional > 0 and bool(BLOCK_DO_RE.search(stripped))
+        if opens_block or opens_do:
+            if first_conditional_idx == -1 and opens_block:
                 # Look back for comments that might belong to this block
                 j = i - 1
                 while j >= 0 and (lines[j].strip().startswith('#') or not lines[j].strip()):
@@ -131,16 +166,18 @@ def parse_brewfile(content):
                 first_conditional_idx = j + 1
             in_conditional += 1
 
-        if in_conditional > 0:
-            match = PKG_RE.match(line)
-            if match:
-                conditional_pkgs.add((match.group(1), match.group(2)))
-
-            if stripped == 'end' or stripped.endswith('; end'):
-                in_conditional -= 1
+        if in_conditional > 0 and (stripped == 'end' or stripped.endswith('; end')):
+            in_conditional = max(0, in_conditional - 1)
 
     unconditional_lines = lines[:first_conditional_idx] if first_conditional_idx != -1 else lines
-    footer = "\n".join(lines[first_conditional_idx:]) if first_conditional_idx != -1 else ""
+    footer_lines = lines[first_conditional_idx:] if first_conditional_idx != -1 else []
+    footer = "\n".join(footer_lines)
+
+    # Record every package anywhere in the footer so brew bundle dump never duplicates it
+    for line in footer_lines:
+        match = PKG_RE.match(line)
+        if match:
+            conditional_pkgs.add((match.group(1), match.group(2)))
 
     entries = []
     comment_buffer = []
@@ -148,7 +185,10 @@ def parse_brewfile(content):
 
     for line in unconditional_lines:
         match = PKG_RE.match(line)
-        if match:
+        if match and has_trailing_conditional(match.group(3)):
+            conditional_pkgs.add((match.group(1), match.group(2)))
+            comment_buffer.append(line)
+        elif match:
             if not first_pkg_seen:
                 if comment_buffer:
                     entries.append(TextEntry(comment_buffer, is_header=True))
@@ -284,10 +324,18 @@ def main(args):
                 sys.stdout.writelines(diff)
         else:
             dir_name = os.path.dirname(brewfile_path)
-            with tempfile.NamedTemporaryFile('w', dir=dir_name, delete=False) as tf:
-                tf.write(new_content)
-                tempname = tf.name
-            os.replace(tempname, brewfile_path)
+            orig_mode = os.stat(brewfile_path).st_mode & 0o7777
+            tempname = None
+            try:
+                with tempfile.NamedTemporaryFile('w', dir=dir_name, delete=False) as tf:
+                    tf.write(new_content)
+                    tempname = tf.name
+                os.chmod(tempname, orig_mode)
+                os.replace(tempname, brewfile_path)
+            except Exception:
+                if tempname and os.path.exists(tempname):
+                    os.unlink(tempname)
+                raise
             print("Brewfile updated.")
 
         if args.verbose:

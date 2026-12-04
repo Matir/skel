@@ -1,46 +1,37 @@
 #!/bin/bash
 
-function get_active_sink {
-  pactl list short sinks | grep RUNNING | awk '{print $2}'
-}
+set -euo pipefail
 
-function get_active_source {
-  pactl list short sources | grep RUNNING | awk '{print $2}'
-}
-
-function get_default_sink {
-  pactl info | grep '^Default Sink:' | awk '{print $NF}'
-}
-
-function get_default_source {
-  pactl info | grep '^Default Source:' | awk '{print $NF}'
-}
+if ! command -v pactl >/dev/null 2>&1; then
+  echo "Error: pactl not found in PATH." >&2
+  exit 1
+fi
 
 function micmute {
-  MODE=${1:-toggle}
-  pactl set-source-mute $(get_default_source) ${MODE}
+  local mode="${1:-toggle}"
+  pactl -- set-source-mute @DEFAULT_SOURCE@ "${mode}"
 }
 
 function mute {
-  MODE=${1:-toggle}
-  pactl set-sink-mute $(get_default_sink) ${MODE}
+  local mode="${1:-toggle}"
+  pactl -- set-sink-mute @DEFAULT_SINK@ "${mode}"
 }
 
 function volume {
-  VOL="${1}"
-  if test -z "${VOL}" ; then
-    echo "Need volume spec!"
+  local vol="${1:-}"
+  if [ -z "${vol}" ] ; then
+    echo "Need volume spec!" >&2
     exit 1
   fi
-  pactl set-sink-volume $(get_default_sink) "${VOL}"
+  pactl -- set-sink-volume @DEFAULT_SINK@ "${vol}"
 }
 
-case "$1" in
+case "${1:-}" in
   mute|micmute|volume)
     "$@"
     ;;
   *)
-    echo "Unknown command!"
+    echo "Usage: $(basename "$0") <mute [0|1|toggle]|micmute [0|1|toggle]|volume <spec>>" >&2
     exit 1
     ;;
 esac

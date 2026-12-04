@@ -69,16 +69,13 @@ if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   exit 1
 fi
 
-# Get current branch name (usually 'main' or 'master')
-CURRENT_BRANCH=$(git branch --show-current)
-if [ -z "$CURRENT_BRANCH" ]; then
-  echo "❌ Error: Could not determine current branch. Is your repository empty?" >&2
-  exit 1
-fi
+# Get current branch name (may be empty on detached HEAD or unborn branch)
+CURRENT_BRANCH=$(git branch --show-current || true)
+PUSH_BRANCH="${CURRENT_BRANCH:-<branch>}"
 
 # 3. Check SSH connection
 echo "🔍 Checking SSH connection to ${REMOTE_HOST}..."
-if ! ssh -q -o BatchMode=yes -o ConnectTimeout=5 "$REMOTE_HOST" exit; then
+if ! ssh -q -o BatchMode=yes -o ConnectTimeout=5 -- "$REMOTE_HOST" exit; then
   echo "❌ Error: Cannot establish SSH connection to ${REMOTE_HOST}." >&2
   echo "Please check your SSH credentials, host address, or ssh-agent configuration." >&2
   exit 1
@@ -86,29 +83,42 @@ fi
 
 # 4. Initialize and configure the remote repository over SSH
 echo "🚀 Creating remote directory and initializing Git on ${REMOTE_HOST}..."
-ssh "$REMOTE_HOST" bash -s <<EOF
-  set -euo pipefail
-  # Create the directory path if it doesn't exist
-  mkdir -p "${REMOTE_PATH}"
+{
+  printf 'REMOTE_PATH=%q\n' "${REMOTE_PATH}"
+  cat <<'EOF'
+set -euo pipefail
+# Create the directory path if it doesn't exist
+mkdir -p -- "${REMOTE_PATH}"
 
-  # Initialize a standard (non-bare) repository
-  git init "${REMOTE_PATH}"
+# Initialize a standard (non-bare) repository
+git init -- "${REMOTE_PATH}"
 
-  # Set the configuration to safely allow pushing to the checked-out branch
-  git -C "${REMOTE_PATH}" config receive.denyCurrentBranch updateInstead
+# Set the configuration to safely allow pushing to the checked-out branch
+git -C "${REMOTE_PATH}" config receive.denyCurrentBranch updateInstead
 
-  echo "✅ Remote repository successfully initialized at ${REMOTE_PATH}"
+echo "✅ Remote repository successfully initialized at ${REMOTE_PATH}"
 EOF
+} | ssh -- "$REMOTE_HOST" bash -s
 
 # 5. Configure the local repository's remote tracking
 echo "🔗 Configuring local remote '${REMOTE_NAME}'..."
 
-# Check if the remote name already exists locally
-if git remote | grep -q "^${REMOTE_NAME}$"; then
-  echo "⚠️  Warning: Remote '${REMOTE_NAME}' already exists. Overwriting its URL..."
-  git remote set-url "$REMOTE_NAME" "${REMOTE_HOST}:${REMOTE_PATH}"
+if [[ "${REMOTE_HOST}" == *:* ]]; then
+  if [[ "${REMOTE_PATH}" == /* ]]; then
+    REMOTE_URL="ssh://${REMOTE_HOST}${REMOTE_PATH}"
+  else
+    REMOTE_URL="ssh://${REMOTE_HOST}/~/${REMOTE_PATH}"
+  fi
 else
-  git remote add "$REMOTE_NAME" "${REMOTE_HOST}:${REMOTE_PATH}"
+  REMOTE_URL="${REMOTE_HOST}:${REMOTE_PATH}"
+fi
+
+# Check if the remote name already exists locally
+if git remote | grep -Fxq -- "${REMOTE_NAME}"; then
+  echo "⚠️  Warning: Remote '${REMOTE_NAME}' already exists. Overwriting its URL..."
+  git remote set-url "$REMOTE_NAME" "${REMOTE_URL}"
+else
+  git remote add "$REMOTE_NAME" "${REMOTE_URL}"
 fi
 
 echo "---"
@@ -118,4 +128,4 @@ echo "📍 Remote Path: ${REMOTE_PATH}"
 echo "📍 Git Remote Name: ${REMOTE_NAME}"
 echo ""
 echo "👉 You can now push your code to the server using:"
-echo "   git push -u ${REMOTE_NAME} ${CURRENT_BRANCH}"
+echo "   git push -u ${REMOTE_NAME} ${PUSH_BRANCH}"

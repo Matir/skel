@@ -1,11 +1,18 @@
 #!/bin/bash
 
-set -u
+set -euo pipefail
 
-CHEF_FILE=${HOME}/tools/cyberchef/cyberchef.html
+CHEF_FILE="${HOME}/tools/cyberchef/cyberchef.html"
 
-if [ ! -f ${CHEF_FILE} ] ; then
-  ${HOME}/bin/install_tool cyberchef
+if [ ! -f "${CHEF_FILE}" ] ; then
+  "${HOME}/bin/install_tool" cyberchef
 fi
 
-exec xdg-open ${CHEF_FILE}
+if [ "$(uname)" = "Darwin" ] ; then
+  exec open "${CHEF_FILE}"
+elif command -v xdg-open >/dev/null 2>&1 ; then
+  exec xdg-open "${CHEF_FILE}"
+else
+  echo "Error: No browser opener found (expected 'open' on macOS or 'xdg-open' on Linux)." >&2
+  exit 1
+fi

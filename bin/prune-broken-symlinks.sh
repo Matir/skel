@@ -1,46 +1,92 @@
 #!/bin/sh
-# shellcheck disable=SC2039,SC2086
 
-set -o nounset
+set -eu
+
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") [-y] [-q] [-h] [TARGET_DIRECTORY]
+  -y  Automatically remove broken symlinks without confirmation.
+  -q  Quiet mode (suppress non-error output; requires -y).
+  -h  Show this help message.
+EOF
+}
 
 prune_broken_symlinks() {
     ask=1
+    quiet=0
     dir="."
-    
-    if [ "${1:-}" = "-y" ]; then
-        ask=0
-        shift
+
+    OPTIND=1
+    while getopts "yqh" opt; do
+        case "$opt" in
+            y) ask=0 ;;
+            q) quiet=1 ;;
+            h) usage; exit 0 ;;
+            *) usage >&2; exit 1 ;;
+        esac
+    done
+    shift $((OPTIND - 1))
+
+    if [ "$#" -gt 1 ]; then
+        echo "Error: Too many arguments." >&2
+        usage >&2
+        exit 1
     fi
-    
-    if [ -n "${1:-}" ]; then
+
+    if [ "$#" -eq 1 ]; then
         dir="$1"
     fi
-    
-    # Check if there are any broken symlinks first
-    broken_links=$(find -L "$dir" -xdev -type l -print 2>/dev/null)
-    if [ -z "$broken_links" ]; then
+
+    if [ "$quiet" -eq 1 ] && [ "$ask" -eq 1 ]; then
+        echo "Error: -q (quiet) requires -y (yes)." >&2
+        exit 1
+    fi
+
+    if [ ! -d "$dir" ]; then
+        echo "Error: Directory '$dir' not found." >&2
+        exit 1
+    fi
+
+    # Avoid leading '-' being parsed as a find option
+    case "$dir" in
+        -*) find_dir="./$dir" ;;
+        *)  find_dir="$dir" ;;
+    esac
+
+    if [ "$ask" -eq 0 ]; then
+        # Single-pass deletion without following directory symlinks
+        find "$find_dir" -xdev -type l ! -exec test -e {} \; -exec rm -- {} +
         return 0
     fi
-    
-    if [ "$ask" -eq 1 ]; then
-        # Print broken links
-        echo "$broken_links"
-        
-        printf "Delete these links? [y/N] "
-        read -r reply
-        case "$reply" in
-            [yY]*)
-                ;;
-            *)
-                echo "Aborted."
-                return 0
-                ;;
-        esac
+
+    tmpfile=$(mktemp)
+    trap 'rm -f -- "$tmpfile"' EXIT INT TERM
+
+    find "$find_dir" -xdev -type l ! -exec test -e {} \; -print > "$tmpfile"
+    if [ ! -s "$tmpfile" ]; then
+        return 0
     fi
-    
-    # Perform deletion
-    find -L "$dir" -xdev -type l -exec rm -- {} + 2>/dev/null
+
+    cat "$tmpfile"
+    printf "Delete these broken symlinks? [y/N] "
+    if ! read -r reply; then
+        echo "Aborted."
+        return 0
+    fi
+
+    case "$reply" in
+        [yY]|[yY][eE][sS])
+            while IFS= read -r link; do
+                if [ -L "$link" ] && [ ! -e "$link" ]; then
+                    rm -- "$link"
+                fi
+            done < "$tmpfile"
+            ;;
+        *)
+            echo "Aborted."
+            return 0
+            ;;
+    esac
 }
 
-# Execute the function
 prune_broken_symlinks "$@"

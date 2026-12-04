@@ -144,8 +144,18 @@ if [[ -z "$VAULT_DIR" ]]; then
   exit 1
 fi
 
-# Strip leading slash from NOTE_PATH to handle relative paths properly
-NOTE_PATH="${NOTE_PATH#/}"
+# Validate and strip leading slashes from NOTE_PATH
+if [[ "$NOTE_PATH" == */ ]]; then
+  echo "Error: Note path cannot end with '/': $NOTE_PATH" >&2
+  exit 1
+fi
+while [[ "$NOTE_PATH" == /* ]]; do
+  NOTE_PATH="${NOTE_PATH#/}"
+done
+if [[ -z "$NOTE_PATH" ]]; then
+  echo "Error: Invalid empty note path." >&2
+  exit 1
+fi
 
 # 2. Determine if current working directory is within the vault.
 # Resolve physical paths to handle symlinks cleanly.
@@ -153,38 +163,86 @@ RESOLVED_PWD="$(pwd -P)"
 RESOLVED_VAULT="$(cd "$VAULT_DIR" && pwd -P)"
 
 if [[ "$RESOLVED_PWD" == "$RESOLVED_VAULT" || "$RESOLVED_PWD" == "$RESOLVED_VAULT"/* ]]; then
-  # Within the vault, treat relative to CWD
-  TARGET_FILE="$PWD/$NOTE_PATH"
+  # Within the vault, treat relative to physical CWD
+  RAW_TARGET="$RESOLVED_PWD/$NOTE_PATH"
 else
-  # Not within the vault, treat relative to vault root
-  TARGET_FILE="$VAULT_DIR/$NOTE_PATH"
+  # Not within the vault, treat relative to physical vault root
+  RAW_TARGET="$RESOLVED_VAULT/$NOTE_PATH"
+fi
+
+# Normalize path segments (collapsing '.' and '..') and ensure target stays inside the vault
+normalize_path() {
+  local raw="$1"
+  local IFS='/'
+  local parts=()
+  local out=()
+  read -r -a parts <<< "$raw"
+  local seg
+  for seg in "${parts[@]}"; do
+    case "$seg" in
+      ""|".") continue ;;
+      "..")
+        if [[ ${#out[@]} -gt 0 ]]; then
+          unset 'out[${#out[@]}-1]'
+          out=("${out[@]+"${out[@]}"}")
+        fi
+        ;;
+      *)
+        out+=("$seg")
+        ;;
+    esac
+  done
+  local joined=""
+  for seg in "${out[@]+"${out[@]}"}"; do
+    joined+="/$seg"
+  done
+  echo "${joined:-/}"
+}
+
+TARGET_FILE="$(normalize_path "$RAW_TARGET")"
+if [[ "$TARGET_FILE" != "$RESOLVED_VAULT"/* ]]; then
+  echo "Error: Target path escapes the Obsidian vault: $NOTE_PATH" >&2
+  exit 1
 fi
 
 TARGET_DIR="$(dirname "$TARGET_FILE")"
 TARGET_BASE="$(basename "$TARGET_FILE")"
 
-# If there's no file extension on the argument, add .md.
-if [[ "$TARGET_BASE" != *.* ]]; then
+# Append .md unless the basename already ends with a recognized file extension (case-insensitive).
+KNOWN_EXT_RE='\.(md|markdown|txt|org|rst|adoc|tex|canvas|excalidraw|json|ya?ml|toml|ini|conf|cfg|csv|tsv|xml|html?|css|js|ts|py|rb|go|rs|c|h|cpp|java|sh|zsh|fish|sql|log|svg|pdf|png|jpe?g|gif|webp)$'
+TARGET_BASE_LOWER="$(printf '%s' "$TARGET_BASE" | tr '[:upper:]' '[:lower:]')"
+if [[ ! "$TARGET_BASE_LOWER" =~ $KNOWN_EXT_RE ]]; then
   TARGET_BASE="$TARGET_BASE.md"
 fi
 
 TARGET_FILE="$TARGET_DIR/$TARGET_BASE"
+
+# 3. Validate collisions before creating directories or writing.
+if [[ -d "$TARGET_FILE" ]]; then
+  echo "Error: Target path is an existing directory: $TARGET_FILE" >&2
+  exit 1
+fi
+
+if [[ ( -e "$TARGET_FILE" || -L "$TARGET_FILE" ) && "$OVERWRITE" != "true" ]]; then
+  echo "Error: File already exists: $TARGET_FILE (use --overwrite to replace it)" >&2
+  exit 1
+fi
 
 # If the necessary directory components don't exist, create them.
 if [[ ! -d "$TARGET_DIR" ]]; then
   mkdir -p "$TARGET_DIR"
 fi
 
-# 3. If the file exists and there's no --overwrite argument, throw an error.
-if [[ -f "$TARGET_FILE" && "$OVERWRITE" != "true" ]]; then
-  echo "Error: File already exists: $TARGET_FILE (use --overwrite to replace it)" >&2
-  exit 1
+# Avoid writing through a pre-existing symlink when --overwrite is set.
+if [[ -L "$TARGET_FILE" ]]; then
+  rm -f -- "$TARGET_FILE"
 fi
 
 # 4. If the path ends in .md (case-insensitive), generate appropriate YAML front matter and write it to the new file.
 if [[ "$TARGET_BASE" =~ \.[mM][dD]$ ]]; then
   NOTE_TITLE="${TARGET_BASE%.*}"
-  NOTE_TITLE_ESCAPED="${NOTE_TITLE//\"/\\\"}"
+  NOTE_TITLE_ESCAPED="${NOTE_TITLE//\\/\\\\}"
+  NOTE_TITLE_ESCAPED="${NOTE_TITLE_ESCAPED//\"/\\\"}"
   CURRENT_DATE="$(date +"%Y-%m-%d %H:%M")"
 
   cat << EOF > "$TARGET_FILE"
@@ -210,4 +268,5 @@ if [[ -z "$EDITOR" ]]; then
   fi
 fi
 
-exec "$EDITOR" "$TARGET_FILE"
+read -r -a EDITOR_CMD <<< "$EDITOR"
+exec "${EDITOR_CMD[@]}" "$TARGET_FILE"
