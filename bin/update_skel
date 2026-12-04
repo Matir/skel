@@ -16,7 +16,8 @@ resolve_symlink() {
         *) _target="$_dir/$_target" ;;
       esac
     done
-    echo "$_target"
+    _dir=$(cd -P "$(dirname -- "$_target")" >/dev/null 2>&1 && pwd)
+    printf '%s/%s\n' "$_dir" "$(basename -- "$_target")"
   fi
 }
 
@@ -43,7 +44,5 @@ if [ -z "$REPO_ROOT" ] || [ ! -f "$REPO_ROOT/install.sh" ]; then
   fi
 fi
 
-cd -- "$REPO_ROOT"
-git pull
-./install.sh "$@"
+exec "$REPO_ROOT/install.sh" "$@"
 

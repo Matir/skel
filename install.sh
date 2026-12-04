@@ -6,6 +6,8 @@ set -o nounset
 set -o errexit
 set -o shwordsplit 2>/dev/null || true  # Make zsh behave like bash
 
+ORIG_ARGS=("$@")
+
 HOME=${HOME:-$(cd ~ && pwd)}
 LOCAL_BIN="${HOME}/.local/bin"
 STARSHIP_INSTALL_HASH="52c64f14a558034ebeb1907ea9364e802b32474576fd3e68265f73bc33cc8fbb"
@@ -246,9 +248,17 @@ install_starship() {
 }
 
 install_main() {
-  if [[ -d "${BASEDIR}/.git" ]] && have_command git ; then
+  if [[ -z "${SKEL_REEXECED:-}" ]] && [[ -d "${BASEDIR}/.git" ]] && have_command git ; then
     if [[ -z "$(git -C "${BASEDIR}" status --porcelain)" ]]; then
+      local old_head new_head
+      old_head="$(git -C "${BASEDIR}" rev-parse HEAD 2>/dev/null || true)"
       git -C "${BASEDIR}" pull --ff-only || true
+      new_head="$(git -C "${BASEDIR}" rev-parse HEAD 2>/dev/null || true)"
+      if [[ -n "${old_head}" && -n "${new_head}" && "${old_head}" != "${new_head}" ]] \
+         && ! git -C "${BASEDIR}" diff --quiet "${old_head}" "${new_head}" -- install.sh; then
+        echo "install.sh was updated; re-executing..." >&2
+        SKEL_REEXECED=1 exec "${BASEDIR}/install.sh" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
+      fi
     else
       echo "Skipping self-update: repository has local changes." >&2
     fi
