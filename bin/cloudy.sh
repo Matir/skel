@@ -30,22 +30,39 @@ usage() {
 }
 
 _gctx_set() {
-  gcloud config configurations activate "${1}" </dev/null
+  local cname="${1:-}"
+  if [[ -z "${cname}" ]]; then
+    echo "Usage: gctx activate <name>" >&2
+    return 1
+  fi
+  gcloud config configurations activate "${cname}" </dev/null
 }
 
 _gctx_choose() {
+  local raw_output
+  raw_output=$(gcloud config configurations list \
+    --format='value(is_active, name, format("{} (as {})", properties.core.project, properties.core.account))')
+
   local lines=()
   local default=''
   local maxnamelen=0
   local active name description
   while IFS=$'\t' read -r active name description ; do
-    (( maxnamelen = ( ${#name} > maxnamelen ) ? ${#name} : maxnamelen ))
+    [[ -z "${name}" ]] && continue
+    if (( ${#name} > maxnamelen )); then
+      maxnamelen=${#name}
+    fi
     if [[ "$active" == "True" ]] ; then
       default="${name}"
     fi
     lines+=("${name}" "${description}")
-  done < <(gcloud config configurations list \
-    --format='value(is_active, name, format("{} (as {})", properties.core.project, properties.core.account))')
+  done <<< "${raw_output}"
+
+  if [[ ${#lines[@]} -eq 0 ]]; then
+    echo "No gcloud configurations found." >&2
+    return 1
+  fi
+
   local choice
   if choice=$(printf "%-${maxnamelen}s %s\n" "${lines[@]}" | select_entry "gcloud config" "$default") ; then
     _gctx_set "$(echo "${choice}" | awk '{print $1}')"
@@ -69,23 +86,37 @@ _gctx_name() {
 }
 
 _gctx_clone() {
+  local new_name="${1:-}"
+  if [[ -z "${new_name}" ]]; then
+    echo "Usage: gctx clone <new name>" >&2
+    return 1
+  fi
+
   # save old config
+  local raw_config
+  raw_config=$(gcloud config configurations describe "$(_gctx_name)" \
+    --format='multi(properties:format="flattened[separator=\" \"]")')
+
   local oldconfig=()
   local line
   while IFS= read -r line ; do
+    [[ -z "${line}" ]] && continue
     oldconfig+=("$line")
-  done < <(gcloud config configurations describe "$(_gctx_name)" --format='multi(properties:format="flattened[separator=\" \"]")')
+  done <<< "${raw_config}"
 
   # create new
-  _gctx_new "${1:-}"
+  _gctx_new "${new_name}"
 
   # set config
-  for line in "${oldconfig[@]}" ; do
-    local keyname="${line%% *}"
-    local keypath="${keyname//\.//}"
-    local value="${line#* }"
-    gcloud config set "${keypath}" "${value}"
-  done
+  if [[ ${#oldconfig[@]} -gt 0 ]]; then
+    for line in "${oldconfig[@]}" ; do
+      [[ "${line}" == *" "* ]] || continue
+      local keyname="${line%% *}"
+      local keypath="${keyname//\.//}"
+      local value="${line#* }"
+      gcloud config set "${keypath}" "${value}"
+    done
+  fi
   return 0
 }
 
@@ -129,7 +160,8 @@ gctx() {
 }
 
 kctx() {
-  return 0
+  echo "Error: kctx is not implemented yet." >&2
+  return 1
 }
 
 INVOKED_AS=$(basename "$0")

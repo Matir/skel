@@ -2,26 +2,27 @@
 
 # Screenshot tool to try a few different tools
 
-set -ue
+set -ueo pipefail
 
 TOOLS="flameshot scrot"
 if [ "$(uname)" = "Darwin" ]; then
   TOOLS="screencapture ${TOOLS}"
 fi
 
-SCREENDIR=${SCREENDIR:-${HOME}/Pictures/Screenshots}
-SCROT_FORMAT="%F-%T.png"
+SCREENDIR="${SCREENDIR:-${HOME}/Pictures/Screenshots}"
+SCROT_FORMAT="%F-%H%M%S.png"
 # Filename for screencapture
 FILE_NAME=$(date "+%Y-%m-%d-%H%M%S.png")
 
 function default_screenshot_command {
   for tool in ${TOOLS} ; do
-    if which "${tool}" >/dev/null 2>&1 ; then
+    if command -v "${tool}" >/dev/null 2>&1 ; then
       echo "${tool}"
       return 0
     fi
   done
-  exit 1
+  echo "Error: No supported screenshot tool found (checked: ${TOOLS})." >&2
+  return 1
 }
 
 TOOL=${SHOT:-$(default_screenshot_command)}
@@ -101,7 +102,7 @@ case "${CMD}" in
     exit $?
     ;;
   *)
-    echo "Usage: $0 [region|window|full]" >/dev/stderr
+    echo "Usage: $(basename "$0") [region|window|full]" >&2
     exit 1
     ;;
 esac

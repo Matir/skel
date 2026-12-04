@@ -1,5 +1,18 @@
 #!/bin/sh
-rm -f ~/.local/share/applications/wine*.desktop
-update-desktop-database ~/.local/share/applications
-rm -f ~/.local/share/mime/packages/x-wine*.xml
-update-mime-database ~/.local/share/mime
+
+set -eu
+
+APPS_DIR="${HOME}/.local/share/applications"
+MIME_DIR="${HOME}/.local/share/mime"
+
+rm -f "${APPS_DIR}"/wine*.desktop
+rm -rf "${APPS_DIR}/wine"
+if [ -d "${APPS_DIR}" ] && command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "${APPS_DIR}"
+fi
+
+rm -f "${MIME_DIR}"/packages/x-wine*.xml
+rm -f "${MIME_DIR}"/application/x-wine-extension-*
+if [ -d "${MIME_DIR}" ] && command -v update-mime-database >/dev/null 2>&1; then
+  update-mime-database "${MIME_DIR}"
+fi
