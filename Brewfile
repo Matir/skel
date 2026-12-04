@@ -1,6 +1,5 @@
 tap "dart-lang/dart", trusted: true
 tap "espressif/eim"
-tap "holtwick/tap", trusted: true
 tap "sass/sass", trusted: true
 
 brew "ack"
@@ -40,7 +39,6 @@ brew "go"
 brew "gradle"
 brew "hashcat"
 brew "hf"
-brew "holtwick/tap/bx", trusted: true
 brew "htop"
 brew "httpie"
 brew "hugo"
