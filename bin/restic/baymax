@@ -18,17 +18,18 @@ EXCLUDE_FILE="${HOME}/.restic_exclude.darwin"
 # --- Functions ---
 usage() {
   cat << EOF
-Usage: $(basename "$0") [-l /path/to/repo | -b [bucket]] [-u UPLOAD_LIMIT]
+Usage: $(basename "$0") [-l /path/to/repo | -b [bucket]] [-u UPLOAD_LIMIT] [-i|--init]
 
 A script to backup a single-user MacBook using restic.
 
 Options:
-  -l <path>   Backup to a local filesystem repository at the given path.
-  -b [bucket] Backup to a Backblaze B2 bucket. The bucket name is optional.
-              If not provided, it will be read from the B2_BUCKET_NAME
-              environment variable.
-  -u <limit>  Limit the upload speed to the given value in KB/s.
-  -h          Show this help message.
+  -l <path>    Backup to a local filesystem repository at the given path.
+  -b [bucket]  Backup to a Backblaze B2 bucket. The bucket name is optional.
+               If not provided, it will be read from the B2_BUCKET_NAME
+               environment variable.
+  -u <limit>   Limit the upload speed to the given value in KB/s.
+  -i, --init   Initialize the repository if it does not yet exist.
+  -h, --help   Show this help message.
 EOF
 }
 
@@ -48,35 +49,59 @@ fi
 BACKUP_MODE=""
 REPO=""
 UPLOAD_LIMIT=""
+INIT_REPO=0
 
-while getopts ":l:bu:h" opt; do
-  case ${opt} in
-    l)
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -l)
+      if [[ -n "${BACKUP_MODE}" ]]; then
+        echo "Error: Options -l and -b are mutually exclusive." >&2
+        usage >&2
+        exit 1
+      fi
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "Option -l requires an argument." >&2
+        usage >&2
+        exit 1
+      fi
       BACKUP_MODE="local"
-      REPO="${OPTARG}"
+      REPO="$2"
+      shift 2
       ;;
-    b)
+    -b)
+      if [[ -n "${BACKUP_MODE}" ]]; then
+        echo "Error: Options -l and -b are mutually exclusive." >&2
+        usage >&2
+        exit 1
+      fi
       BACKUP_MODE="b2"
-      if [[ ${OPTIND} -le $# && "${!OPTIND:-}" != -* ]]; then
-        REPO="b2:${!OPTIND}:"
-        OPTIND=$((OPTIND + 1))
+      if [[ $# -ge 2 && "$2" != -* ]]; then
+        REPO="b2:${2}:"
+        shift 2
+      else
+        shift
       fi
       ;;
-    u)
-      UPLOAD_LIMIT="${OPTARG}"
+    -u)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "Option -u requires an argument." >&2
+        usage >&2
+        exit 1
+      fi
+      UPLOAD_LIMIT="$2"
+      shift 2
       ;;
-    h)
+    -i|--init)
+      INIT_REPO=1
+      shift
+      ;;
+    -h|--help)
       usage
       exit 0
       ;;
-    \?)
-      echo "Invalid option: -${OPTARG}" >&2
-      usage
-      exit 1
-      ;;
-    :)
-      echo "Option -${OPTARG} requires an argument." >&2
-      usage
+    *)
+      echo "Invalid option or unexpected argument: $1" >&2
+      usage >&2
       exit 1
       ;;
   esac
@@ -113,14 +138,16 @@ if [[ "${BACKUP_MODE}" == "b2" ]]; then
   fi
 fi
 
-KEYCHAIN_ENTRY_NAME="restic_repo_password"
-local_user="$(id -un 2>/dev/null || whoami)"
-if security find-generic-password -a "${local_user}" -s "${KEYCHAIN_ENTRY_NAME}" >/dev/null 2>&1 ; then
-  printf -v RESTIC_PASSWORD_COMMAND 'security find-generic-password -a %q -s %q -w' "${local_user}" "${KEYCHAIN_ENTRY_NAME}"
-  export RESTIC_PASSWORD_COMMAND
-# Source file?
-elif [[ -f "${HOME}/.resticpass" ]] ; then
-  export RESTIC_PASSWORD_FILE="${HOME}/.resticpass"
+if [[ -z "${RESTIC_PASSWORD:-}" && -z "${RESTIC_PASSWORD_FILE:-}" && -z "${RESTIC_PASSWORD_COMMAND:-}" ]]; then
+  KEYCHAIN_ENTRY_NAME="restic_repo_password"
+  local_user="$(id -un 2>/dev/null || whoami)"
+  if command -v security >/dev/null 2>&1 && security find-generic-password -a "${local_user}" -s "${KEYCHAIN_ENTRY_NAME}" >/dev/null 2>&1 ; then
+    printf -v RESTIC_PASSWORD_COMMAND 'security find-generic-password -a %q -s %q -w' "${local_user}" "${KEYCHAIN_ENTRY_NAME}"
+    export RESTIC_PASSWORD_COMMAND
+  # Source file?
+  elif [[ -f "${HOME}/.resticpass" ]] ; then
+    export RESTIC_PASSWORD_FILE="${HOME}/.resticpass"
+  fi
 fi
 
 # Ensure exclude file exists so restic does not fail when checking exclusions.
@@ -135,12 +162,23 @@ Library/Logs
 EOF
 fi
 
-# If the repository does not exist, initialize it.
-# The user will be prompted for a password, which will be required for all
-# future interactions with the repository.
-if ! restic -r "${REPO}" snapshots >/dev/null 2>&1; then
-  echo "Restic repository not found or not accessible. Initializing..."
-  restic init -r "${REPO}"
+# Verify the repository is accessible; only initialize if explicitly requested via -i/--init.
+if ! restic -r "${REPO}" cat config >/dev/null 2>&1; then
+  if [[ "${INIT_REPO}" -eq 1 ]]; then
+    if [[ "${BACKUP_MODE}" == "local" ]]; then
+      repo_parent="$(dirname "${REPO}")"
+      if [[ ! -d "${repo_parent}" ]]; then
+        echo "Error: Parent directory '${repo_parent}' does not exist. Refusing to initialize local repository." >&2
+        exit 1
+      fi
+    fi
+    echo "Restic repository not found. Initializing..."
+    restic init -r "${REPO}"
+  else
+    echo "Error: Restic repository '${REPO}' is not accessible or not initialized." >&2
+    echo "Check mount/credentials, or re-run with -i/--init to initialize a new repository." >&2
+    exit 1
+  fi
 fi
 
 # --- Run Backup ---

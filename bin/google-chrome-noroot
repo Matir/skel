@@ -1,14 +1,31 @@
 #!/bin/bash
 
-CHROME=`which google-chrome`
+set -ue
 
-if [ `id -u` != "0" ] ; then
-  exec "$CHROME" "$@"
+CHROME="$(command -v google-chrome || true)"
+if [ -z "${CHROME}" ] ; then
+  echo "Error: google-chrome not found in PATH." >&2
+  exit 1
 fi
 
-args=()
+if [ "$(id -u)" != "0" ] ; then
+  exec "${CHROME}" "$@"
+fi
+
+CHROME_USER="chromeuser"
+CHROME_HOME="$(getent passwd "${CHROME_USER}" | cut -d: -f6 || true)"
+if [ -z "${CHROME_HOME}" ] ; then
+  echo "Error: Could not determine home directory for user '${CHROME_USER}'." >&2
+  exit 1
+fi
+
+cmd_args=(
+  "$(printf %q "${CHROME}")"
+  "$(printf %q "--user-data-dir=${CHROME_HOME}/.chrome-data-dir")"
+)
 for x in "$@"; do
-    args+=("$(printf %q "$x")")
+  cmd_args+=("$(printf %q "$x")")
 done
 
-su -c "$CHROME --user-data-dir=${HOME}/.chrome-data-dir ${args[*]}" chromeuser
+IFS=' '
+exec su -s /bin/bash -c "exec ${cmd_args[*]}" "${CHROME_USER}"

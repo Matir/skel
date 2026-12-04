@@ -1,25 +1,31 @@
 #!/bin/bash
 
-CHROME_BINS="google-chrome-beta google-chrome"
+set -ue
+
+CHROME_BINS=("google-chrome-beta" "google-chrome")
 if [ "$(uname)" = "Darwin" ]; then
-  CHROME_BINS="${CHROME_BINS} /Applications/Google\ Chrome\ Beta.app/Contents/MacOS/Google\ Chrome\ Beta /Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome"
+  CHROME_BINS+=(
+    "/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta"
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+  )
 fi
 
-for bin in ${CHROME_BINS} ; do
-  if command -v ${bin} >/dev/null 2>&1 ; then
-    CHROME=$(command -v ${bin})
+CHROME=""
+for bin in "${CHROME_BINS[@]}" ; do
+  if command -v "${bin}" >/dev/null 2>&1 ; then
+    CHROME=$(command -v "${bin}")
     break
   fi
 done
 
-if test -z "${CHROME}" ; then
-  echo "Chrome not found!" >/dev/stderr
+if [ -z "${CHROME}" ] ; then
+  echo "Chrome not found!" >&2
   exit 1
 fi
 
 # Set alternate HOME to use alternate NSS DB
-export HOME=${HOME}/.chrome-pentest
-mkdir -p ${HOME}
+export HOME="${HOME}/.chrome-pentest"
+mkdir -p "${HOME}"
 
 # Launch chrome for burp
-exec "${CHROME}" --user-data-dir=${HOME}/chrome-pentest --proxy-server=127.0.0.1:8080
+exec "${CHROME}" --user-data-dir="${HOME}/chrome-pentest" --proxy-server=127.0.0.1:8080 "$@"

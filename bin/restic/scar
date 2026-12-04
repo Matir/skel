@@ -3,12 +3,12 @@
 set -ue
 
 export RESTIC_DEFAULT_BE="google"
-export RESTIC_PASSWORD_FILE=${HOME}/.restic-password
+export RESTIC_PASSWORD_FILE="${HOME}/.restic-password"
 
 case "${RESTIC_BACKEND:=${RESTIC_DEFAULT_BE}}" in
   google)
     export GOOGLE_PROJECT_ID=systemoverlord.com:systemoverlord
-    export GOOGLE_APPLICATION_CREDENTIALS=${HOME}/.config/boto/restic-creds.json
+    export GOOGLE_APPLICATION_CREDENTIALS="${HOME}/.config/boto/restic-creds.json"
     export RESTIC_REPOSITORY="gs:systemoverlord-backups-scar-2:/"
     ;;
   b2)
@@ -25,7 +25,7 @@ esac
 
 cd "${HOME}"
 
-if [ -z "${1}" ] ; then
+if [ "$#" -eq 0 ] ; then
 
   restic backup \
     --files-from "${HOME}/.restic-backup" \

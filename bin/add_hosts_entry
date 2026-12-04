@@ -6,7 +6,6 @@ import datetime
 import ipaddress
 import os
 import sys
-import sys.path
 
 
 def generate_hosts_entry(ip_address_str, hostnames):
@@ -27,6 +26,12 @@ def generate_hosts_entry(ip_address_str, hostnames):
         print(f"Error: '{ip_address_str}' is not a valid IP address.", file=sys.stderr)
         return None
 
+    # Validate hostnames (no empty strings, whitespace, or comment markers)
+    for hostname in hostnames:
+        if not hostname or any(ch.isspace() for ch in hostname) or "#" in hostname:
+            print(f"Error: '{hostname}' is not a valid hostname.", file=sys.stderr)
+            return None
+
     # Join hostnames with spaces
     hostnames_str = " ".join(hostnames)
 
@@ -37,8 +42,14 @@ def generate_hosts_entry(ip_address_str, hostnames):
 def append_hosts_entry(entry, hosts_file="/etc/hosts"):
     when = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     try:
+        needs_leading_newline = False
+        if os.path.exists(hosts_file) and os.path.getsize(hosts_file) > 0:
+            with open(hosts_file, "rb") as fp:
+                fp.seek(-1, os.SEEK_END)
+                needs_leading_newline = fp.read(1) != b"\n"
         with open(hosts_file, "a") as fp:
-            fp.write(f"# Added by add_hosts_entry {when}\n{entry}\n")
+            prefix = "\n" if needs_leading_newline else ""
+            fp.write(f"{prefix}# Added by add_hosts_entry {when}\n{entry}\n")
         return True
     except PermissionError:
         if os.geteuid() == 0:
@@ -50,13 +61,14 @@ def append_hosts_entry(entry, hosts_file="/etc/hosts"):
 
 def relaunch_with_sudo():
     script_abspath = os.path.abspath(sys.argv[0])
-    os.execvp("sudo", [script_abspath] + sys.argv[1:])
+    os.execvp("sudo", ["sudo", script_abspath] + sys.argv[1:])
 
 
 if __name__ == "__main__":
     # Check for correct number of arguments
     if len(sys.argv) < 3:
-        print("Usage: python3 generate_hosts_entry.py <ip_address> <hostname1> [hostname2 ...]", file=sys.stderr)
+        prog = os.path.basename(sys.argv[0])
+        print(f"Usage: {prog} <ip_address> <hostname1> [hostname2 ...]", file=sys.stderr)
         sys.exit(1)
 
     ip_to_add = sys.argv[1]

@@ -21,17 +21,34 @@ if [ ! -d "$QUARTZ_DIR" ]; then
     exit 1
 fi
 
-# NOTES_DIR search logic
+# NOTES_DIR search logic and argument parsing
+SUBCMD=""
+if [ "$#" -gt 0 ] && [[ "$1" != -* ]]; then
+    SUBCMD="$1"
+    shift
+fi
+
 PARSE_NOTES_DIR=""
-# Use a copy of args to find -d/--directory
-ARGS=("$@")
-for ((i=0; i<${#ARGS[@]}; i++)); do
-    if [[ "${ARGS[i]}" == "-d" || "${ARGS[i]}" == "--directory" ]]; then
-        if [[ $((i+1)) -lt ${#ARGS[@]} ]]; then
-            PARSE_NOTES_DIR="${ARGS[i+1]}"
-        fi
-        break
-    fi
+PASS_ARGS=()
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        -d|--directory)
+            if [ "$#" -lt 2 ]; then
+                echo "Error: $1 requires a directory argument." >&2
+                exit 1
+            fi
+            PARSE_NOTES_DIR="$2"
+            shift 2
+            ;;
+        -d=*|--directory=*)
+            PARSE_NOTES_DIR="${1#*=}"
+            shift
+            ;;
+        *)
+            PASS_ARGS+=("$1")
+            shift
+            ;;
+    esac
 done
 
 if [ -n "$PARSE_NOTES_DIR" ]; then
@@ -54,10 +71,14 @@ if [ ! -d "$NOTES_DIR" ]; then
     exit 1
 fi
 
+# Resolve NOTES_DIR to an absolute path before changing into QUARTZ_DIR
+NOTES_DIR="$(cd "$NOTES_DIR" && pwd)"
+
 cd "$QUARTZ_DIR"
 
 # Run npx quartz
-# Following the prompt's structure but using NOTES_DIR for the flag
-# npx quartz ${argv[1]} --directory ${NOTES_DIR} "$@"
-# We use ${1:-} for argv[1] to handle cases with no arguments.
-npx quartz "${1:-}" --directory "$NOTES_DIR" "$@"
+if [ -n "$SUBCMD" ]; then
+    exec npx quartz "$SUBCMD" --directory "$NOTES_DIR" ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+else
+    exec npx quartz ${PASS_ARGS[@]+"${PASS_ARGS[@]}"}
+fi

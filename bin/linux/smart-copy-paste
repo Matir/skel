@@ -6,31 +6,54 @@
 # macOS behavior (Alt+C/V) while correctly handling terminals that require
 # the Shift key.
 
+case "${1:-}" in
+  copy|paste)
+    ACTION="$1"
+    ;;
+  *)
+    echo "Usage: $(basename "$0") <copy|paste>" >&2
+    exit 1
+    ;;
+esac
+
 # Exit silently if xdotool is not installed.
-if ! command -v xdotool > /dev/null; then
+if ! command -v xdotool >/dev/null 2>&1; then
   exit 1
 fi
 
 # Get the class name of the currently focused window.
 # We need to get the window on focus, to avoid issues with transparent terminals.
-class=$(xdotool getwindowclassname "$(xdotool getwindowfocus)")
+win=$(xdotool getwindowfocus 2>/dev/null || true)
+class=""
+if [ -n "$win" ]; then
+  class=$(xdotool getwindowclassname "$win" 2>/dev/null || true)
+fi
 
-# Semicolon-separated list of terminal class names.
-terminals='Gnome-terminal;Xfce4-terminal;konsole;xterm;URxvt;Terminator;Alacritty;kitty;wezterm'
+# Newline-separated list of terminal class names (matched case-insensitively and literally).
+terminals='Gnome-terminal
+Xfce4-terminal
+konsole
+xterm
+URxvt
+Terminator
+Alacritty
+kitty
+wezterm
+org.wezfurlong.wezterm'
 
 # Determine the keystroke based on the window type and the argument passed.
-if echo "$terminals" | grep -q "$class"; then
+if [ -n "$class" ] && printf '%s\n' "$terminals" | grep -Fxqi -- "$class"; then
   # This is a terminal, so use Shift.
-  if [ "$1" = "copy" ]; then
+  if [ "$ACTION" = "copy" ]; then
     xdotool key --clearmodifiers ctrl+shift+c
-  elif [ "$1" = "paste" ]; then
+  else
     xdotool key --clearmodifiers ctrl+shift+v
   fi
 else
   # This is a standard GUI app.
-  if [ "$1" = "copy" ]; then
+  if [ "$ACTION" = "copy" ]; then
     xdotool key --clearmodifiers ctrl+c
-  elif [ "$1" = "paste" ]; then
+  else
     xdotool key --clearmodifiers ctrl+v
   fi
 fi

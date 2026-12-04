@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 
+from __future__ import annotations
+
 import argparse
 import plistlib
+import shlex
 import shutil
 import stat
 import subprocess
@@ -9,7 +12,11 @@ import sys
 import tempfile
 from pathlib import Path
 
-from PIL import Image, ImageEnhance
+try:
+    from PIL import Image, ImageEnhance
+except ImportError:
+    Image = None
+    ImageEnhance = None
 
 
 DEFAULT_CHROME_APP = Path("/Applications/Google Chrome.app")
@@ -251,17 +258,17 @@ def iconset_to_icns(iconset_dir: Path, out_icns: Path):
 
 
 def make_launch_script(chrome_bin: Path, mode: str, profile_dir: str | None) -> str:
-    chrome_bin_escaped = str(chrome_bin).replace("\\", "\\\\").replace('"', '\\"')
+    chrome_bin_quoted = shlex.quote(str(chrome_bin))
 
     if mode == "persistent":
         if not profile_dir:
             raise ValueError("Persistent container requires profile_dir")
-        profile_dir_escaped = profile_dir.replace("\\", "\\\\").replace('"', '\\"')
+        profile_dir_quoted = shlex.quote(str(Path(profile_dir).expanduser()))
         return f"""#!/bin/bash
 set -euo pipefail
 
-CHROME_BIN="{chrome_bin_escaped}"
-PROFILE_DIR="{profile_dir_escaped}"
+CHROME_BIN={chrome_bin_quoted}
+PROFILE_DIR={profile_dir_quoted}
 
 mkdir -p "$PROFILE_DIR"
 
@@ -269,13 +276,14 @@ exec "$CHROME_BIN" \\
   --user-data-dir="$PROFILE_DIR" \\
   --no-first-run \\
   --no-default-browser-check \\
-  --new-window
+  --new-window \\
+  "$@"
 """
     elif mode == "ephemeral":
         return f"""#!/bin/bash
 set -euo pipefail
 
-CHROME_BIN="{chrome_bin_escaped}"
+CHROME_BIN={chrome_bin_quoted}
 PROFILE_DIR="$(mktemp -d /tmp/chrome-ephemeral-XXXXXX)"
 
 cleanup() {{
@@ -283,11 +291,12 @@ cleanup() {{
 }}
 trap cleanup EXIT INT TERM
 
-exec "$CHROME_BIN" \\
+"$CHROME_BIN" \\
   --user-data-dir="$PROFILE_DIR" \\
   --no-first-run \\
   --no-default-browser-check \\
-  --new-window
+  --new-window \\
+  "$@"
 """
     else:
         raise ValueError(f"Unknown mode: {mode}")
@@ -500,9 +509,7 @@ def main():
         print(f"Chrome binary not found: {chrome_bin}", file=sys.stderr)
         sys.exit(1)
 
-    try:
-        import PIL  # noqa: F401
-    except ImportError:
+    if Image is None or ImageEnhance is None:
         print("Pillow is required. Install it with:", file=sys.stderr)
         print("  python3 -m pip install --user pillow", file=sys.stderr)
         sys.exit(1)
