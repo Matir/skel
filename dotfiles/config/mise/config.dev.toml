@@ -1,0 +1,15 @@
+# Developer & API tooling mise profile.
+# To load and install this profile on demand:
+#   MISE_ENV=dev mise install
+# To keep it active permanently on this machine, include `dev` in MISE_ENV
+# (comma-separated, e.g., `export MISE_ENV=dev,cloud` in your local shell config).
+# Tools available in Homebrew are restricted to `os = ["linux"]` here because macOS
+# installs them via the repository Brewfile.
+
+[tools]
+docker-compose = { version = "latest", os = ["linux"] }
+gron = { version = "latest", os = ["linux"] }
+grpcurl = { version = "latest", os = ["linux"] }
+"github:fullstorydev/grpcui" = { version = "latest", os = ["linux"] }
+"github:konradsz/igrep" = "latest"
+"pipx:git+https://github.com/github/spec-kit.git" = { version = "latest", os = ["linux"] }

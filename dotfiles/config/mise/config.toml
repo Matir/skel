@@ -1,3 +1,11 @@
+# Base mise configuration — loaded automatically on every machine.
+# Run `mise install` to install all tools in this file (and `mise upgrade` to update).
+# Optional profiles (config.<env>.toml) can be loaded on demand with `MISE_ENV`:
+#   MISE_ENV=dev,cloud,sec,hw mise install
+# Or enabled persistently on a machine by setting `export MISE_ENV=dev,sec` in your shell env.
+# Tools available in Homebrew are restricted to `os = ["linux"]` here because macOS
+# installs them via the repository Brewfile.
+
 [settings]
 experimental = true
 
@@ -8,9 +16,21 @@ uvx = true
 uv_venv_auto = true
 
 [tools]
-age = "latest"
-usage = "latest"
-uv = "0.11.8"
+age = { version = "latest", os = ["linux"] }
+bat = { version = "latest", os = ["linux"] }
+bottom = { version = "latest", os = ["linux"] }
+delta = { version = "latest", os = ["linux"] }
+difftastic = { version = "latest", os = ["linux"] }
+dust = { version = "latest", os = ["linux"] }
+fd = { version = "latest", os = ["linux"] }
+"github:wader/fq" = { version = "latest", os = ["linux"] }
+fzf = { version = "latest", os = ["linux"] }
+jq = { version = "latest", os = ["linux"] }
+ripgrep = { version = "latest", os = ["linux"] }
+starship = { version = "latest", os = ["linux"] }
+tlrc = { version = "latest", os = ["linux"] }
+usage = { version = "latest", os = ["linux"] }
+uv = { version = "0.11.8", os = ["linux"] }
 
 [hooks]
 postinstall = "mise sync python --uv"

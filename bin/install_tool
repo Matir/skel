@@ -185,14 +185,6 @@ case ${TOOL} in
   werdlists)
     git clone --depth 1 https://github.com/decal/werdlists.git "${DESTDIR}"
     ;;
-  gcloud)
-    makedest_or_die
-    gbase="https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/"
-    gsdk=$(curl -s https://cloud.google.com/sdk/docs/install-sdk | grep -o "google-cloud-sdk-[0-9.]*-linux-x86_64.tar.gz" | head -n 1)
-    download "${gbase}${gsdk}" "${TMPDIR}/gcloud.tar.gz"
-    tar zxf "${TMPDIR}/gcloud.tar.gz" --strip-components=1 -C "${DESTDIR}"
-    add_bin_symlink bin/gcloud
-    ;;
   android-sdk)
     asdk=$(curl -s https://developer.android.com/studio/releases/platform-tools | grep -o "https://dl.google.com/android/repository/platform-tools_r[0-9.]*-linux.zip" | head -n 1)
     download "${asdk}" "${TMPDIR}/android-tools.zip"
@@ -386,15 +378,6 @@ EOF
     check_sudo
     sudo checkinstall --pkgname logiops --maintainer "${USER}" -y
     ;;
-  aws)
-    DN="${TMPDIR}/aws"
-    mkdir -p "${DN}"
-    cd "${DN}" || exit
-    curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "${DN}/awscliv2.zip"
-    unzip "${DN}/awscliv2.zip"
-    mv "${DN}/aws/dist" "${DESTDIR}"
-    add_bin_symlink aws
-    ;;
   tmpmail)
     install_pkgs curl w3m jq
     mkdir -p "${DESTDIR}"
@@ -402,30 +385,13 @@ EOF
     chmod +x "${DESTDIR}/tmpmail"
     add_bin_symlink tmpmail
     ;;
-  gf)
-    install_pkgs golang-go silversearcher-ag
-    go install github.com/tomnomnom/gf@latest
+  gf-patterns)
     mkdir -p "${HOME}/.config"
     if test -d "${HOME}/.config/gf" ; then
       git -C "${HOME}/.config/gf" pull
     else
       git clone https://github.com/Matir/gf-patterns.git "${HOME}/.config/gf"
     fi
-    ;;
-  gron)
-    go install github.com/tomnomnom/gron@latest
-    ;;
-  httprobe)
-    go install github.com/tomnomnom/httprobe@latest
-    ;;
-  ffuf)
-    go install github.com/ffuf/ffuf@latest
-    ;;
-  gobuster)
-    go install github.com/OJ/gobuster@latest
-    ;;
-  amass)
-    go install github.com/OWASP/Amass/v3/...
     ;;
   cht.sh)
     install_pkgs rlwrap
@@ -434,80 +400,6 @@ EOF
     chmod +x "${DESTDIR}/cht.sh"
     add_bin_symlink cht.sh
     ;;
-  age)
-    go install filippo.io/age/cmd/age@latest
-    go install filippo.io/age/cmd/age-keygen@latest
-    ;;
-  docker-compose)
-    mkdir -p "${DESTDIR}"
-    latest_version=$(curl -s "https://api.github.com/repos/docker/compose/releases/latest" | jq -r '.tag_name')
-    curl -L \
-      "https://github.com/docker/compose/releases/download/${latest_version}/docker-compose-$(uname -s)-$(uname -m)" \
-            -o "${DESTDIR}/docker-compose"
-    chmod +x "${DESTDIR}/docker-compose"
-    add_bin_symlink docker-compose
-    ;;
-  tldr)
-    require pipx
-    pipx install tldr
-    ;;
-  blint)
-    require pipx
-    pipx install blint
-    ;;
-  dust)
-    require cargo "This needs cargo (for rust)!"
-    cargo install du-dust
-    ;;
-  bottom)
-    require cargo "This needs cargo (for rust)!"
-    cargo install bottom
-    ;;
-  delta)
-    deb_only
-    if ! check_sudo ; then
-      echo "Must be able to run as sudo."
-      exit 1
-    fi
-    dpkg_url=$(get_latest_github_release_url "dandavison/delta" ".*_amd64.deb")
-    dpkg_name="${TMPDIR}/delta_amd64.deb"
-    download "${dpkg_url}" "${dpkg_name}"
-    sudo dpkg -i "${dpkg_name}"
-    ;;
-  ropper)
-    deb_only
-    install_pkgs python3-z3
-    require pipx
-    pipx install ropper
-    ;;
-  kubeconform)
-    go install github.com/yannh/kubeconform/cmd/kubeconform@latest
-    ;;
-  kubectx)
-    git clone https://github.com/ahmetb/kubectx.git "${DESTDIR}"
-    add_bin_symlink kubectx
-    add_bin_symlink kubens
-    COMPDIR="${HOME}/.zshrc.completions"
-    mkdir -p "${COMPDIR}"
-    ln -sf "${DESTDIR}/completion/_kubectx.zsh" "${COMPDIR}"
-    ln -sf "${DESTDIR}/completion/_kubens.zsh" "${COMPDIR}"
-    ;;
-  starship)
-    mkdir -p "${DESTDIR}"
-    download \
-      "https://github.com/starship/starship/releases/latest/download/starship-$(uname -m)-unknown-linux-musl.tar.gz" \
-      "${TMPDIR}/starship.tar.gz"
-    tar -C "${DESTDIR}" -zxf "${TMPDIR}/starship.tar.gz" starship
-    add_bin_symlink starship
-    ;;
-  arduino-cli)
-    mkdir -p "${DESTDIR}"
-    download \
-      "https://downloads.arduino.cc/arduino-cli/arduino-cli_latest_Linux_64bit.tar.gz" \
-      "${TMPDIR}/arduino-cli.tar.gz"
-    tar -C "${DESTDIR}" -zxf "${TMPDIR}/arduino-cli.tar.gz" arduino-cli
-    add_bin_symlink arduino-cli
-    ;;
   ghidra)
     zip_url=$(get_latest_github_release_url "NationalSecurityAgency/ghidra" ".*\\.zip")
     download "${zip_url}" "${TMPDIR}/ghidra.zip"
@@ -515,29 +407,10 @@ EOF
     mv "${DESTDIR}"/*/* "${DESTDIR}"
     add_bin_symlink ghidraRun ghidra
     ;;
-  doctl)
-    # TODO: other architectures
-    tar_url=$(get_latest_github_release_url "digitalocean/doctl" ".*linux-amd64\\.tar\\.gz")
-    download "${tar_url}" "${TMPDIR}/doctl.tar.gz"
-    mkdir -p "${DESTDIR}"
-    tar -C "${DESTDIR}" -zxf "${TMPDIR}/doctl.tar.gz" "doctl"
-    add_bin_symlink doctl
-    ;;
   rustup)
     rustup_init="${TMPDIR}/rustup-init.sh"
     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "${rustup_init}"
     sh "${rustup_init}" --no-modify-path -y
-    ;;
-  igrep)
-    require cargo "This needs cargo (for rust)!"
-    cargo install igrep
-    ;;
-  unblob)
-    require pipx
-    pipx install unblob
-    ;;
-  fq)
-    go install github.com/wader/fq@latest
     ;;
   mise)
     if command -v brew >/dev/null 2>&1; then
@@ -553,14 +426,6 @@ EOF
         die "gpg verification or decryption failed for mise installer"
       fi
     fi
-    ;;
-  speckit)
-    require uv
-    latest_version=$(curl -s "https://api.github.com/repos/github/spec-kit/releases/latest" | jq -r '.tag_name')
-    if [ -z "${latest_version}" ] || [ "${latest_version}" = "null" ]; then
-      die "Failed to determine latest release version for speckit."
-    fi
-    uv tool install specify-cli --from "git+https://github.com/github/spec-kit.git@${latest_version}"
     ;;
   ssh-agent-mux)
     makedest_or_die
@@ -584,57 +449,6 @@ EOF
     tar zxf "${TMPDIR}/ssh-agent-mux.tar.gz" --strip-components=1 -C "${DESTDIR}"
     chmod +x "${DESTDIR}/ssh-agent-mux"
     add_bin_symlink ssh-agent-mux
-    ;;
-  grpcurl)
-    if command -v brew >/dev/null 2>&1; then
-      brew install grpcurl
-    else
-      go install github.com/fullstorydev/grpcurl/cmd/grpcurl@latest
-    fi
-    ;;
-  grpcui)
-    if command -v brew >/dev/null 2>&1; then
-      brew install grpcui
-    else
-      go install github.com/fullstorydev/grpcui/cmd/grpcui@latest
-    fi
-    ;;
-  difftastic)
-    if command -v brew >/dev/null 2>&1; then
-      brew install difftastic
-    else
-      makedest_or_die
-      case "$(uname -s)" in
-        Linux)
-          target_os="unknown-linux-gnu"
-          ;;
-        Darwin)
-          target_os="apple-darwin"
-          ;;
-        *)
-          die "Unsupported OS: $(uname -s)"
-          ;;
-      esac
-      case "$(uname -m)" in
-        x86_64|amd64)
-          arch="x86_64"
-          ;;
-        aarch64|arm64)
-          arch="aarch64"
-          ;;
-        *)
-          die "Unsupported architecture: $(uname -m)"
-          ;;
-      esac
-      tar_url=$(get_latest_github_release_url "Wilfred/difftastic" "^difft-${arch}-${target_os}\\.tar\\.gz$")
-      if [ -z "${tar_url}" ]; then
-        die "Could not find difftastic release for ${arch}-${target_os}"
-      fi
-      download "${tar_url}" "${TMPDIR}/difftastic.tar.gz"
-      tar zxf "${TMPDIR}/difftastic.tar.gz" -C "${DESTDIR}"
-      chmod +x "${DESTDIR}/difft"
-      add_bin_symlink difft
-    fi
     ;;
   *)
     echo "Unknown tool: ${TOOL}" >/dev/stderr

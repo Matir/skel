@@ -1,0 +1,17 @@
+# Offensive security, recon, and binary/firmware analysis mise profile.
+# To load and install this profile on demand:
+#   MISE_ENV=sec mise install
+# To keep it active permanently on this machine, include `sec` in MISE_ENV
+# (comma-separated, e.g., `export MISE_ENV=dev,sec` in your local shell config).
+# Note: `go:` tools require Go in PATH, and `pipx:` tools use `uv` via base config.toml.
+# For tomnomnom/gf pattern files (~/.config/gf), run `install_tool gf-patterns`.
+
+[tools]
+amass = "latest"
+"github:ffuf/ffuf" = "latest"
+"github:OJ/gobuster" = "latest"
+"go:github.com/tomnomnom/gf" = "latest"
+"go:github.com/tomnomnom/httprobe" = "latest"
+"pipx:blint" = "latest"
+"pipx:ropper" = "latest"
+"pipx:unblob" = "latest"

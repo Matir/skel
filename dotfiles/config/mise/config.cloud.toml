@@ -1,0 +1,14 @@
+# Cloud & Kubernetes mise profile.
+# To load and install this profile on demand:
+#   MISE_ENV=cloud mise install
+# To keep it active permanently on this machine, include `cloud` in MISE_ENV
+# (comma-separated, e.g., `export MISE_ENV=dev,cloud` in your local shell config).
+# Tools already present in Brewfile are restricted to `os = ["linux"]` here.
+
+[tools]
+awscli = "latest"
+doctl = "latest"
+gcloud = { version = "latest", os = ["linux"] }
+kubeconform = { version = "latest", os = ["linux"] }
+kubectx = { version = "latest", os = ["linux"] }
+kubens = { version = "latest", os = ["linux"] }
