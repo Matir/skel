@@ -10,9 +10,7 @@ export -n TMPDIR 2>/dev/null || true
 REINSTALL=0
 PACKAGES=1
 
-export GO111MODULE=on
-
-while getopts -- "-:" a ; do
+while getopts -- ":-:h" a ; do
   # shellcheck disable=SC2154
   case "${a}" in
     -)
@@ -23,14 +21,26 @@ while getopts -- "-:" a ; do
         no-packages)
           PACKAGES=0
           ;;
+        help)
+          echo "Usage: ${0} [--reinstall] [--no-packages] <tool>" >&2
+          exit 0
+          ;;
         *)
-          echo "Unknown long option ${OPTARG}" >/dev/stderr
+          echo "Unknown long option --${OPTARG}" >&2
           exit 1
           ;;
       esac
       ;;
-    *)
-      echo "Unknown short option ${OPTARG}" >/dev/stderr
+    h)
+      echo "Usage: ${0} [--reinstall] [--no-packages] <tool>" >&2
+      exit 0
+      ;;
+    \?)
+      echo "Unknown short option -${OPTARG:-?}" >&2
+      exit 1
+      ;;
+    :)
+      echo "Option -${OPTARG:-?} requires an argument" >&2
       exit 1
       ;;
   esac
@@ -39,21 +49,21 @@ done
 shift $((OPTIND-1))
 
 function list_tools {
-  echo "Options:" >/dev/stderr
-  awk 'BEGIN {s=0;FS=")"};/main tool selection/{s=1};/^\s+[a-zA-Z0-9_.-]+)$/{if(s==1){print $1}}' "$0" | sort | while read -r opt; do
-    echo -e "\\t${opt}" >/dev/stderr
+  echo "Options:" >&2
+  awk 'BEGIN {s=0;FS=")"};/main tool selection/{s=1};/^[[:space:]]+[a-zA-Z0-9_.-]+\)$/{if(s==1){print $1}}' "$0" | sort | while read -r opt; do
+    printf '\t%s\n' "${opt}" >&2
   done
 }
 
 if [ $# -ne 1 ] ; then
-  echo "Usage: ${0} <tool>" >/dev/stderr
+  echo "Usage: ${0} [--reinstall] [--no-packages] <tool>" >&2
   list_tools
   exit 1
 fi
 TOOL=${1}
 
 function die {
-  echo "$@" >/dev/stderr
+  echo "$@" >&2
   exit 1
 }
 
@@ -64,9 +74,9 @@ function install_pkgs {
   # TODO: check if packages are already installed
   if [ "$(id -u)" -ne "0" ] ; then
     sudo apt-get -y install "$@" || (
-      echo -n "Unable to install packages, please ensure these " >/dev/stderr
-      echo "are installed, then run with --no-packages." >/dev/stderr
-      echo "$@"
+      echo -n "Unable to install packages, please ensure these " >&2
+      echo "are installed, then run with --no-packages." >&2
+      echo "$@" >&2
       false )
     return 0
   fi
@@ -82,14 +92,17 @@ function download {
 }
 
 function check_sudo {
-  sudo -l >/dev/null
+  if [ "$(id -u)" -eq 0 ]; then
+    return 0
+  fi
+  command -v sudo >/dev/null 2>&1 && sudo -l >/dev/null
 }
 
 function add_bin_symlink {
   local TARGET NAME BINDIR
   TARGET="${1}"
   NAME="${2:-$(basename "${1}")}"
-  BINDIR="${HOME}/bin/tools/"
+  BINDIR="${HOME}/bin/tools"
   mkdir -p -- "${BINDIR}"
   ln -sf "${DESTDIR}/${TARGET}" "${BINDIR}/${NAME}"
 }
@@ -101,9 +114,12 @@ DESTDIR="${HOME}/tools/${TOOL}"
 function makedest {
   if [ -d "${DESTDIR}" ] ; then
     if [ "${REINSTALL}" -eq 1 ] ; then
-      rm -ri "${DESTDIR}"
+      if [[ -z "${DESTDIR}" || "${DESTDIR}" != "${HOME}/tools/"* ]]; then
+        die "Refusing to remove unexpected destination: ${DESTDIR}"
+      fi
+      rm -rf -- "${DESTDIR}"
     else
-      echo "${DESTDIR} exists but not reinstalling." >/dev/stderr
+      echo "${DESTDIR} exists but not reinstalling." >&2
       return 1
     fi
   fi
@@ -127,15 +143,26 @@ function get_latest_github_release_url {
   local glob="$2"
   require jq "jq is required to parse GitHub releases."
   local response
-  response=$(curl -s "https://api.github.com/repos/${repo}/releases/latest")
-  
-  if ! echo "${response}" | jq -e '.assets' >/dev/null 2>&1; then
+  if ! response=$(curl -fsSL "https://api.github.com/repos/${repo}/releases/latest"); then
+    die "Failed to fetch latest GitHub release for ${repo}."
+  fi
+
+  if ! printf '%s\n' "${response}" | jq -e '.assets' >/dev/null 2>&1; then
     local msg
-    msg=$(echo "${response}" | jq -r '.message // "Unknown error fetching latest release."')
+    msg=$(printf '%s\n' "${response}" | jq -r '.message // "Unknown error fetching latest release."')
     die "GitHub API error for ${repo}: ${msg}"
   fi
-  
-  echo "${response}" | jq -r --arg rx "${glob}" '.assets[] | select(.name | test($rx)) | .browser_download_url'
+
+  local urls count
+  urls=$(printf '%s\n' "${response}" | jq -r --arg rx "${glob}" '.assets[] | select(.name | test($rx)) | .browser_download_url')
+  if [ -z "${urls}" ]; then
+    return 0
+  fi
+  count=$(printf '%s\n' "${urls}" | wc -l | tr -d ' ')
+  if [ "${count}" -gt 1 ]; then
+    echo "Warning: Multiple assets matched '${glob}' for ${repo}; using first match." >&2
+  fi
+  printf '%s\n' "${urls}" | head -n 1
 }
 
 function require {
@@ -147,110 +174,99 @@ function require {
 # Begin main tool selection
 case ${TOOL} in
   john)
-    deb_only
-    makedest_or_die
-    install_pkgs libssl-dev git build-essential yasm libgmp-dev libpcap-dev \
-      pkg-config libbz2-dev libopenmpi-dev openmpi-bin libnss3-dev \
-      libkrb5-dev libgmp-dev
-    jtemp="${TMPDIR}/john"
-    mkdir -p "${jtemp}"
-    git clone https://github.com/magnumripper/JohnTheRipper.git "${jtemp}/john"
-    cd "${jtemp}/john/src" || exit
-    ./configure && make -sj2
-    cp -r "${jtemp}"/john/run/* "${DESTDIR}"
-    # Persistent files
-    mkdir -p "${HOME}/.john"
-    touch "${HOME}/.john/john.pot"
-    ln -sf "${HOME}/.john/*" "${DESTDIR}"
-    add_bin_symlink john
-    ;;
-  wordlists)
-    makedest
-    download \
-      "http://downloads.skullsecurity.org/passwords/rockyou.txt.bz2" \
-      "${DESTDIR}/rockyou.txt.bz2"
-    bunzip2 "${DESTDIR}/rockyou.txt.bz2"
-    download \
-      "http://downloads.skullsecurity.org/passwords/phpbb.txt.bz2" \
-      "${DESTDIR}/phpbb.txt.bz2"
-    bunzip2 "${DESTDIR}/phpbb.txt.bz2"
-    download \
-      "http://downloads.skullsecurity.org/passwords/hak5.txt.bz2" \
-      "${DESTDIR}/hak5.txt.bz2"
-    bunzip2 "${DESTDIR}/hak5.txt.bz2"
+    if command -v brew >/dev/null 2>&1; then
+      brew install john-jumbo
+    else
+      deb_only
+      makedest_or_die
+      install_pkgs libssl-dev git build-essential yasm libgmp-dev libpcap-dev \
+        pkg-config libbz2-dev libopenmpi-dev openmpi-bin libnss3-dev \
+        libkrb5-dev
+      jtemp="${TMPDIR}/john"
+      mkdir -p "${jtemp}"
+      git clone https://github.com/openwall/john.git "${jtemp}/john"
+      cd "${jtemp}/john/src" || exit
+      ./configure && make -sj2
+      cp -r "${jtemp}"/john/run/* "${DESTDIR}"
+      # Persistent files
+      mkdir -p "${HOME}/.john"
+      touch "${HOME}/.john/john.pot"
+      for f in "${HOME}/.john"/*; do
+        [ -e "${f}" ] && ln -sf "${f}" "${DESTDIR}/$(basename "${f}")"
+      done
+      add_bin_symlink john
+    fi
     ;;
   seclists)
+    makedest_or_die
     git clone https://github.com/danielmiessler/SecLists.git "${DESTDIR}"
     ;;
   werdlists)
+    makedest_or_die
     git clone --depth 1 https://github.com/decal/werdlists.git "${DESTDIR}"
     ;;
   android-sdk)
-    asdk=$(curl -s https://developer.android.com/studio/releases/platform-tools | grep -o "https://dl.google.com/android/repository/platform-tools_r[0-9.]*-linux.zip" | head -n 1)
-    download "${asdk}" "${TMPDIR}/android-tools.zip"
-    unzip -d "${DESTDIR}" "${TMPDIR}/android-tools.zip"
-    # Install components
-    "${DESTDIR}/tools/bin/sdkmanager" "emulator" "platform-tools"
+    if command -v brew >/dev/null 2>&1; then
+      brew install --cask android-commandlinetools
+    else
+      makedest_or_die
+      asdk=$(curl -fsSL https://developer.android.com/studio \
+        | grep -o "https://dl.google.com/android/repository/commandlinetools-linux-[0-9]*_latest\.zip" \
+        | head -n 1)
+      if [ -z "${asdk}" ]; then
+        die "Could not determine latest Android commandlinetools URL."
+      fi
+      download "${asdk}" "${TMPDIR}/android-cmdline-tools.zip"
+      tmpd="${TMPDIR}/android-cmdline"
+      mkdir -p "${tmpd}" "${DESTDIR}/cmdline-tools"
+      unzip -q -d "${tmpd}" "${TMPDIR}/android-cmdline-tools.zip"
+      mv "${tmpd}/cmdline-tools" "${DESTDIR}/cmdline-tools/latest"
+      # Install components
+      "${DESTDIR}/cmdline-tools/latest/bin/sdkmanager" --sdk_root="${DESTDIR}" "emulator" "platform-tools"
+    fi
     ;;
   burp)
-    # Install latest burp free
-    makedest
-    if ! download \
-      https://portswigger.net/DownloadUpdate.ashx\?Product=Free \
-      "${DESTDIR}/burp-free.jar" ; then
-      echo "Download failed." >&2
-      exit 1
+    if command -v brew >/dev/null 2>&1; then
+      brew install --cask burp-suite
+    else
+      # Install latest Burp Suite Community Edition JAR
+      makedest_or_die
+      if ! download \
+        "https://portswigger.net/burp/releases/download?product=community&type=Jar" \
+        "${DESTDIR}/burp-community.jar" ; then
+        die "Download failed."
+      fi
+      if [ -x /usr/bin/jarwrapper ] ; then
+        # We have binfmt support for jar, so add to bin
+        chmod +x "${DESTDIR}/burp-community.jar"
+        ln -sf "${DESTDIR}/burp-community.jar" "${HOME}/bin/burp"
+      fi
     fi
-    if [ -x /usr/bin/jarwrapper ] ; then
-      # We have binfmt support for jar, so add to bin
-      chmod +x "${DESTDIR}"/*.jar
-      ln -sf "${DESTDIR}"/*.jar "${HOME}/bin/burp"
-    fi
-    ;;
-  mitmproxy)
-    makedest_or_die
-    download \
-      "$(get_latest_github_release_url "mitmproxy/mitmproxy" ".*-linux\\.tar\\.gz")" \
-      "${TMPDIR}/mitmproxy.tar.gz"
-    tar zx -C "${DESTDIR}" -f "${TMPDIR}/mitmproxy.tar.gz"
-    add_bin_symlink mitmproxy
-    add_bin_symlink mitmweb
-    add_bin_symlink mitmdump
-    ;;
-  esp)
-    makedest_or_die
-    src="https://dl.espressif.com/dl/xtensa-esp32-elf-linux64-1.22.0-61-gab8375a-5.2.0.tar.gz"
-    download "${src}" "${TMPDIR}/esp32.tar.gz"
-    tar zx -C "${DESTDIR}" -f "${TMPDIR}/esp32.tar.gz"
-    git clone --recursive https://github.com/espressif/esp-idf.git "${DESTDIR}/esp-idf"
     ;;
   dex2jar)
-    makedest_or_die
-    src="https://github.com/pxb1988/dex2jar/releases/download/v2.4/dex-tools-v2.4.zip"
-    download "${src}" "${TMPDIR}/dex2jar.zip"
-    tmpd="${TMPDIR}/dex2jar"
-    mkdir -p "${tmpd}"
-    unzip -d "${tmpd}" "${TMPDIR}/dex2jar.zip"
-    mv "${tmpd}"/dex-tools-*/* "${DESTDIR}"
-    rm "${DESTDIR}"/*.bat
-    chmod +x "${DESTDIR}"/*.sh
-    ;;
-  proxmark3)
-    deb_only
-    install_pkgs p7zip git build-essential libreadline5 libreadline-dev \
-      libusb-0.1-4 libusb-dev libqt4-dev perl pkg-config wget libncurses5-dev \
-      gcc-arm-none-eabi libstdc++-arm-none-eabi-newlib
-    src="https://github.com/Proxmark/proxmark3.git"
-    git clone "${src}" "${DESTDIR}"
-    cd "${DESTDIR}" || exit
-    make -sj2
-    check_sudo && sudo /bin/sh -c \
-      "cp -rf driver/78-mm-usb-device-blacklist.rules \
-         /etc/udev/rules.d/77-mm-usb-device-blacklist.rules &&\
-         udevadm control --reload-rules"
+    if command -v brew >/dev/null 2>&1; then
+      brew install dex2jar
+    else
+      makedest_or_die
+      src=$(get_latest_github_release_url "pxb1988/dex2jar" "^dex-tools-.*\\.zip$")
+      if [ -z "${src}" ]; then
+        die "Could not find latest dex2jar release URL."
+      fi
+      download "${src}" "${TMPDIR}/dex2jar.zip"
+      tmpd="${TMPDIR}/dex2jar"
+      mkdir -p "${tmpd}"
+      unzip -q -d "${tmpd}" "${TMPDIR}/dex2jar.zip"
+      mv "${tmpd}"/dex-tools-*/* "${DESTDIR}"
+      rm -f "${DESTDIR}"/*.bat
+      chmod +x "${DESTDIR}"/*.sh
+      for script in "${DESTDIR}"/d2j-*.sh; do
+        [ -f "${script}" ] && add_bin_symlink "$(basename "${script}")"
+      done
+    fi
     ;;
   pm3iceman)
     deb_only
+    makedest_or_die
     # arch:
     # sudo pacman -Syu git base-devel readline bzip2 lz4 arm-none-eabi-gcc arm-none-eabi-newlib qt5-base bluez python gd --needed
     install_pkgs git ca-certificates build-essential pkg-config \
@@ -267,123 +283,121 @@ case ${TOOL} in
     add_bin_symlink pm3
     ;;
   cyberchef)
-    makedest
-    cd "${DESTDIR}" || exit
-    download \
-      "$(get_latest_github_release_url "gchq/CyberChef" ".*\\.zip")" \
-      "${DESTDIR}/cyberchef.zip"
-    unzip -d "${DESTDIR}" "${DESTDIR}/cyberchef.zip"
-    ln -sf CyberChef*.html "${DESTDIR}/cyberchef.html"
+    makedest_or_die
+    zip_url=$(get_latest_github_release_url "gchq/CyberChef" "^CyberChef_v.*\\.zip$")
+    if [ -z "${zip_url}" ]; then
+      die "Could not find latest CyberChef zip release URL."
+    fi
+    download "${zip_url}" "${TMPDIR}/cyberchef.zip"
+    unzip -q -d "${DESTDIR}" "${TMPDIR}/cyberchef.zip"
+    html_file=$(find "${DESTDIR}" -maxdepth 1 -type f -name 'CyberChef*.html' | head -n 1)
+    if [ -z "${html_file}" ]; then
+      die "Could not find CyberChef HTML file after extraction."
+    fi
+    ln -sf "$(basename "${html_file}")" "${DESTDIR}/cyberchef.html"
     ;;
   apktool)
-    makedest_or_die
-    download \
-      https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/linux/apktool \
-      "${DESTDIR}/apktool"
-    jar_url=$(curl -s https://bitbucket.org/iBotPeaches/apktool/downloads/ | grep -o "/iBotPeaches/apktool/downloads/apktool_[0-9.]*.jar" | head -n 1)
-    download \
-      "https://bitbucket.org${jar_url}" \
-      "${DESTDIR}/apktool.jar"
-    chmod +x "${DESTDIR}/apktool"
-    add_bin_symlink apktool
-    ;;
-  ptf)
-    makedest_or_die
-    src="https://github.com/trustedsec/ptf.git"
-    git clone "${src}" "${DESTDIR}"
+    if command -v brew >/dev/null 2>&1; then
+      brew install apktool
+    else
+      makedest_or_die
+      case "$(uname -s)" in
+        Darwin) apktool_os="osx" ;;
+        Linux)  apktool_os="linux" ;;
+        *)      die "Unsupported OS for apktool: $(uname -s)" ;;
+      esac
+      download \
+        "https://raw.githubusercontent.com/iBotPeaches/Apktool/master/scripts/${apktool_os}/apktool" \
+        "${DESTDIR}/apktool"
+      jar_url=$(get_latest_github_release_url "iBotPeaches/Apktool" "^apktool_.*\\.jar$")
+      if [ -z "${jar_url}" ]; then
+        die "Could not find latest apktool jar release URL."
+      fi
+      download "${jar_url}" "${DESTDIR}/apktool.jar"
+      chmod +x "${DESTDIR}/apktool"
+      add_bin_symlink apktool
+    fi
     ;;
   pwndbg)
     require gdb "No gdb available!"
+    makedest_or_die
     git clone --depth 1 -b stable https://github.com/pwndbg/pwndbg.git "${DESTDIR}"
-    PY_PACKAGES=${DESTDIR}/vendor
-    mkdir -p "${PY_PACKAGES}"
-    PYVER=$(gdb -batch -q --nx -ex 'pi import platform; print(".".join(platform.python_version_tuple()[:2]))')
-    PYTHON=$(gdb -batch -q --nx -ex 'pi import sys; print(sys.executable)')
-    PYTHON="${PYTHON}${PYVER}"
-    "${PYTHON}" -m pip install --target "${PY_PACKAGES}" -Ur "${DESTDIR}/requirements.txt"
-    "${PYTHON}" -m pip install --target "${PY_PACKAGES}" -U capstone unicorn
-    # capstone package is broken, find and copy the library manually
-    capstone_so_path=$(find "${PY_PACKAGES}/usr/lib" -name "libcapstone.so" -type f)
-    if [ -z "${capstone_so_path}" ]; then
-      die "Could not find libcapstone.so for pwndbg."
-    elif [ "$(echo "${capstone_so_path}" | wc -l)" -ne 1 ]; then
-      die "Found multiple libcapstone.so files for pwndbg, aborting."
-    fi
-    cp "${capstone_so_path}" "${PY_PACKAGES}/capstone/"
+    (cd "${DESTDIR}" && ./setup.sh)
     ;;
   gef)
     makedest_or_die
     require gdb "No gdb available!"
     download \
-      https://github.com/hugsy/gef/raw/master/gef.py \
+      https://github.com/hugsy/gef/raw/main/gef.py \
       "${DESTDIR}/gef.py"
     ;;
   aflplusplus)
     deb_only
+    makedest_or_die
     install_pkgs libtool-bin libglib2.0-dev libpixman-1-dev clang clang-tools \
       llvm python3-setuptools
     git clone "https://github.com/vanhauser-thc/AFLplusplus" "${DESTDIR}"
     make -C "${DESTDIR}" distrib
     ;;
   exploitdb)
-    if test -d "${DESTDIR}" ; then
-      echo "Already installed, updating instead..." >/dev/stderr
+    if command -v brew >/dev/null 2>&1; then
+      brew install exploitdb
+    elif test -d "${DESTDIR}" && [ "${REINSTALL}" -eq 0 ]; then
+      echo "Already installed, updating instead..." >&2
       "${DESTDIR}/searchsploit" -u
     else
+      makedest_or_die
       git clone --depth 1 \
-        https://github.com/offensive-security/exploitdb.git \
+        https://gitlab.com/exploit-database/exploitdb.git \
         "${DESTDIR}"
       add_bin_symlink searchsploit
-      cp "${DESTDIR}/.searchsploit_rc" "${HOME}/.searchsploit_rc"
-      sed -i "s|/opt/exploitdb|${DESTDIR}|" "${HOME}/.searchsploit_rc"
+      sed "s|/opt/exploitdb|${DESTDIR}|g" "${DESTDIR}/.searchsploit_rc" > "${HOME}/.searchsploit_rc"
     fi
-    ;;
-  cura)
-    makedest
-    download \
-      "$(get_latest_github_release_url "Ultimaker/Cura" ".*\\.AppImage")" \
-      "${DESTDIR}/Cura.AppImage"
-    chmod +x "${DESTDIR}/Cura.AppImage"
-    add_bin_symlink "Cura.AppImage" cura
     ;;
   rr)
     deb_only
-    check_sudo
-    download \
-      "$(get_latest_github_release_url "mozilla/rr" ".*-Linux-.*\\.deb")" \
-      "${TMPDIR}/rr.deb"
-    sudo dpkg -i "${TMPDIR}/rr.deb"
+    if apt-cache show rr >/dev/null 2>&1; then
+      install_pkgs rr
+    else
+      check_sudo
+      deb_url=$(get_latest_github_release_url "mozilla/rr" "-Linux-$(uname -m)\\.deb$")
+      if [ -z "${deb_url}" ]; then
+        die "Could not find rr .deb release for $(uname -m)."
+      fi
+      download "${deb_url}" "${TMPDIR}/rr.deb"
+      sudo dpkg -i "${TMPDIR}/rr.deb"
+    fi
     ;;
   nmap-parse-output)
+    makedest_or_die
     git clone --depth 1 \
       https://github.com/ernw/nmap-parse-output.git \
       "${DESTDIR}"
     add_bin_symlink nmap-parse-output
+    mkdir -p "${HOME}/.zshrc.d"
     cat <<EOF >"${HOME}/.zshrc.d/99-nmap-parse-output.zsh"
-if test -d ${DESTDIR} ; then
+if test -d "${DESTDIR}" ; then
   autoload bashcompinit
   bashcompinit
-  source ${DESTDIR}/_nmap-parse-output
+  source "${DESTDIR}/_nmap-parse-output"
 fi
 EOF
     ;;
   logiops)
     deb_only
-    install_pkgs cmake libevdev-dev libudev-dev libconfig++-dev checkinstall
-    git clone "https://github.com/PixlOne/logiops.git" "${DESTDIR}"
-    mkdir -p "${DESTDIR}/build"
-    cd "${DESTDIR}/build" || exit
-    cmake ..
-    make
-    check_sudo
-    sudo checkinstall --pkgname logiops --maintainer "${USER}" -y
-    ;;
-  tmpmail)
-    install_pkgs curl w3m jq
-    mkdir -p "${DESTDIR}"
-    download "https://git.io/tmpmail" "${DESTDIR}/tmpmail"
-    chmod +x "${DESTDIR}/tmpmail"
-    add_bin_symlink tmpmail
+    if apt-cache show logiops >/dev/null 2>&1; then
+      install_pkgs logiops
+    else
+      makedest_or_die
+      install_pkgs cmake libevdev-dev libudev-dev libconfig++-dev
+      git clone "https://github.com/PixlOne/logiops.git" "${DESTDIR}"
+      mkdir -p "${DESTDIR}/build"
+      cd "${DESTDIR}/build" || exit
+      cmake ..
+      make
+      check_sudo
+      sudo make install
+    fi
     ;;
   gf-patterns)
     mkdir -p "${HOME}/.config"
@@ -394,33 +408,64 @@ EOF
     fi
     ;;
   cht.sh)
-    install_pkgs rlwrap
-    mkdir -p "${DESTDIR}"
+    makedest_or_die
+    if ! command -v rlwrap >/dev/null 2>&1; then
+      if command -v brew >/dev/null 2>&1; then
+        brew install rlwrap
+      elif [ -f /etc/debian_version ]; then
+        install_pkgs rlwrap
+      else
+        echo "Warning: rlwrap is recommended for cht.sh interactive mode." >&2
+      fi
+    fi
     download "https://cht.sh/:cht.sh" "${DESTDIR}/cht.sh"
     chmod +x "${DESTDIR}/cht.sh"
     add_bin_symlink cht.sh
     ;;
   ghidra)
-    zip_url=$(get_latest_github_release_url "NationalSecurityAgency/ghidra" ".*\\.zip")
-    download "${zip_url}" "${TMPDIR}/ghidra.zip"
-    unzip -d "${DESTDIR}" "${TMPDIR}/ghidra.zip"
-    mv "${DESTDIR}"/*/* "${DESTDIR}"
-    add_bin_symlink ghidraRun ghidra
+    if command -v brew >/dev/null 2>&1; then
+      brew install --cask ghidra
+    else
+      makedest_or_die
+      zip_url=$(get_latest_github_release_url "NationalSecurityAgency/ghidra" "^ghidra_.*\\.zip$")
+      if [ -z "${zip_url}" ]; then
+        die "Could not find latest Ghidra zip release URL."
+      fi
+      download "${zip_url}" "${TMPDIR}/ghidra.zip"
+      tmpd="${TMPDIR}/ghidra_extract"
+      mkdir -p "${tmpd}"
+      unzip -q -d "${tmpd}" "${TMPDIR}/ghidra.zip"
+      extracted_dir=$(find "${tmpd}" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+      if [ -z "${extracted_dir}" ]; then
+        die "Unexpected Ghidra archive layout."
+      fi
+      rmdir "${DESTDIR}"
+      mv "${extracted_dir}" "${DESTDIR}"
+      add_bin_symlink ghidraRun ghidra
+    fi
     ;;
   rustup)
-    rustup_init="${TMPDIR}/rustup-init.sh"
-    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "${rustup_init}"
-    sh "${rustup_init}" --no-modify-path -y
+    if command -v brew >/dev/null 2>&1; then
+      brew install rustup
+    else
+      rustup_init="${TMPDIR}/rustup-init.sh"
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "${rustup_init}"
+      sh "${rustup_init}" --no-modify-path -y
+    fi
     ;;
   mise)
     if command -v brew >/dev/null 2>&1; then
       brew install mise
     else
-      curl -sSL https://mise.jdx.dev/gpg-key.pub | gpg --import
+      require gpg "gpg is required to verify the mise installer."
+      MISE_SIGNER_FPR="24853EC9F655CE80B48E6C3A8B81C9D17413A06D"
+      curl -fsSL https://mise.jdx.dev/gpg-key.pub | gpg --import
       INSTALL_FILE_AND_SIG="${TMPDIR}/install.sh.sig"
       download "https://mise.jdx.dev/install.sh.sig" "${INSTALL_FILE_AND_SIG}"
       DECRYPTED_SCRIPT="${TMPDIR}/mise_install.sh"
-      if gpg --assert-signer 24853EC9F655CE80B48E6C3A8B81C9D17413A06D --decrypt -o "${DECRYPTED_SCRIPT}" "${INSTALL_FILE_AND_SIG}" >/dev/null 2>&1; then
+      GPG_STATUS="${TMPDIR}/mise_gpg_status.txt"
+      if gpg --status-fd 3 --decrypt -o "${DECRYPTED_SCRIPT}" "${INSTALL_FILE_AND_SIG}" 3>"${GPG_STATUS}" >/dev/null 2>&1 \
+         && grep -qE "^\[GNUPG:\] VALIDSIG .*\b${MISE_SIGNER_FPR}\b" "${GPG_STATUS}"; then
         sh "${DECRYPTED_SCRIPT}"
       else
         die "gpg verification or decryption failed for mise installer"
@@ -451,7 +496,7 @@ EOF
     add_bin_symlink ssh-agent-mux
     ;;
   *)
-    echo "Unknown tool: ${TOOL}" >/dev/stderr
+    echo "Unknown tool: ${TOOL}" >&2
     list_tools
     exit 1
     ;;

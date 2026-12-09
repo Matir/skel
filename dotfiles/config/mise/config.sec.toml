@@ -13,5 +13,6 @@ amass = "latest"
 "go:github.com/tomnomnom/gf" = "latest"
 "go:github.com/tomnomnom/httprobe" = "latest"
 "pipx:blint" = "latest"
+"pipx:mitmproxy" = { version = "latest", os = ["linux"] }
 "pipx:ropper" = "latest"
 "pipx:unblob" = "latest"
