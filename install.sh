@@ -9,13 +9,18 @@ fi
 
 set -o nounset
 set -o errexit
+set -o pipefail
 
 ORIG_ARGS=()
 if [[ $# -gt 0 ]]; then
   ORIG_ARGS=("$@")
 fi
 
-HOME=${HOME:-$(cd ~ && pwd)}
+if [[ -z "${HOME:-}" ]]; then
+  unset HOME
+  HOME="$(cd ~ && pwd)"
+fi
+export HOME
 LOCAL_BIN="${HOME}/.local/bin"
 STARSHIP_INSTALL_HASH="52c64f14a558034ebeb1907ea9364e802b32474576fd3e68265f73bc33cc8fbb"
 
@@ -23,7 +28,13 @@ STARSHIP_INSTALL_HASH="52c64f14a558034ebeb1907ea9364e802b32474576fd3e68265f73bc3
 TARGET="${BASH_SOURCE[0]}"
 
 # 2. Loop to resolve symlinks completely
+SYMLINK_DEPTH=0
 while [ -L "$TARGET" ]; do
+  SYMLINK_DEPTH=$((SYMLINK_DEPTH + 1))
+  if [[ "${SYMLINK_DEPTH}" -gt 40 ]]; then
+    echo "Error: Too many levels of symbolic links resolving ${BASH_SOURCE[0]}" >&2
+    exit 1
+  fi
   DIR=$(cd -P "$(dirname -- "$TARGET")" &>/dev/null && pwd)
   TARGET=$(readlink "$TARGET")
   # If $TARGET is a relative symlink, resolve it relative to the symlink's directory
@@ -58,6 +69,10 @@ raw_sha256sum() {
   fi
 }
 
+has_tty() {
+  ( : <>/dev/tty ) 2>/dev/null
+}
+
 sudo_group() {
   if [[ "$(id -u)" -eq 0 ]] ; then
     return 0
@@ -68,7 +83,7 @@ sudo_group() {
   if sudo -n true 2>/dev/null ; then
     return 0
   fi
-  id -Gn | grep -Eq '(^|[[:space:]])(sudo|wheel|admin)([[:space:]]|$)'
+  has_tty && grep -Eq '(^|[[:space:]])(sudo|wheel|admin)([[:space:]]|$)' <<< "$(id -Gn)"
 }
 
 maybe_sudo() {
@@ -79,7 +94,11 @@ maybe_sudo() {
   if ! have_command sudo ; then
     return 1
   fi
-  sudo "$@"
+  if has_tty ; then
+    sudo "$@"
+  else
+    sudo -n "$@"
+  fi
 }
 
 link_directory_contents() {
@@ -160,14 +179,14 @@ install_known_hosts() {
     return "${rc}"
   else
     # User does not have a known_hosts file, just copy the new one.
-    cp "${skel_hosts}" "${user_hosts}"
+    install -m 0600 "${skel_hosts}" "${user_hosts}"
   fi
 }
 
 install_keys() {
   if [[ -x "${BASEDIR}/bin/update-authorized-keys" ]]; then
     verbose 'Installing SSH keys via update-authorized-keys...'
-    printf 'y\n' | "${BASEDIR}/bin/update-authorized-keys"
+    "${BASEDIR}/bin/update-authorized-keys" <<< "y"
   fi
   install_gpg_keys
   install_known_hosts
@@ -311,7 +330,7 @@ install_main() {
       if [[ -n "${old_head}" && -n "${new_head}" && "${old_head}" != "${new_head}" ]] \
          && ! git -C "${BASEDIR}" diff --quiet "${old_head}" "${new_head}" -- install.sh; then
         echo "install.sh was updated; re-executing..." >&2
-        SKEL_REEXECED=1 exec "${BASEDIR}/install.sh" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
+        SKEL_REEXECED=1 exec "${BASH:-bash}" "${BASEDIR}/install.sh" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"}
       fi
     else
       echo "Skipping self-update: repository has local changes." >&2

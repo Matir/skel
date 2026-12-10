@@ -30,6 +30,21 @@ dotfiles.  ;)
 
 ### Options ###
 
+Options can be passed as environment variables when running `./install.sh`
+(explicitly passed values take precedence over saved preferences):
+
+```
+BASEDIR: Where the skel framework is installed. Defaults to the directory
+  containing install.sh ($HOME/.skel when bootstrapped with clone.sh).
+MINIMAL: Don't do things that require network installs or overlay updates
+  outside .skel (skips Starship, vim-plug, TPM, dotfile_overlays git pulls,
+  and macOS brew bundle install; still runs self-update). (Defaults to 0)
+INSTALL_KEYS: Install GnuPG keys, SSH authorized_keys, and SSH known_hosts.
+  (Defaults to 1, installs keys.)
+VERBOSE: Enable verbose output during installation. (Defaults to 0)
+SAVE: Save the install options to ${BASEDIR}/.installed-prefs. (Defaults to 1)
+```
+
 ### macOS-like Copy/Paste ###
 
 To address keyboard shortcut conflicts between operating systems, this environment
@@ -65,17 +80,6 @@ manually install a set (e.g., on a Debian-based system) using:
 
 ```bash
 grep -v "^#" packages/cli | xargs sudo apt-get install -y
-```
-
-```
-BASEDIR: Where the skel framework is installed.  Defaults to $HOME/.skel
-MINIMAL: Don't do things that require git clones or installation of anything
-  not included in my .skel. (e.g., skips vim-plug, TPM) (Defaults to 0)
-INSTALL_KEYS: Install GnuPG and SSH keys.  SSH keys are placed in
-  authorized_keys. (Defaults to 1, installs keys.)
-TRUST_ALL_KEYS: Allow all keys to be used for SSH login, versus a small subset.
-VERBOSE: Enable verbose output during installation. (Defaults to 0)
-SAVE: Save the install options to ${BASEDIR}/.installed-prefs
 ```
 
 ### TODO ###
