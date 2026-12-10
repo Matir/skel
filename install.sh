@@ -6,7 +6,10 @@ set -o nounset
 set -o errexit
 set -o shwordsplit 2>/dev/null || true  # Make zsh behave like bash
 
-ORIG_ARGS=("$@")
+ORIG_ARGS=()
+if [[ $# -gt 0 ]]; then
+  ORIG_ARGS=("$@")
+fi
 
 HOME=${HOME:-$(cd ~ && pwd)}
 LOCAL_BIN="${HOME}/.local/bin"
@@ -80,8 +83,8 @@ link_directory_contents() {
                     -name install.sh -o \
                     -name README.md -o \
                     -name .gitignore \) \
-      -prune -o -type f -print | \
-    while read -r file ; do
+      -prune -o \( -type f -o -type l \) -print | \
+    while IFS= read -r file ; do
       local TARGET="${DESTDIR}/${PREFIX}${file#"${SRCDIR}"/}"
       mkdir -p "$(dirname "${TARGET}")"
       ln -s -f "${file}" "${TARGET}"
@@ -93,6 +96,7 @@ install_gpg_keys() {
     return 0
   local key
   for key in "${BASEDIR}"/keys/gpg/* ; do
+    [[ -f "${key}" ]] || continue
     gpg --import < "${key}" >/dev/null 2>&1
   done
 }
@@ -107,26 +111,31 @@ install_known_hosts() {
     return 0
   fi
 
-  mkdir -p "${HOME}/.ssh"
+  if [[ ! -d "${HOME}/.ssh" ]]; then
+    mkdir -p "${HOME}/.ssh"
+    chmod 0700 "${HOME}/.ssh"
+  fi
 
   if [[ -f "${user_hosts}" ]]; then
     # User has an existing known_hosts file, merge is required.
     local tmpf
+    local rc=0
     tmpf="$(mktemp)"
     if [[ -x "${merge_script}" ]]; then
       # Use the robust awk script for merging.
       verbose "Merging known_hosts with authoritative script..."
       if "${merge_script}" "${skel_hosts}" "${user_hosts}" > "$tmpf"; then
-        cat "$tmpf" >| "${user_hosts}"
+        cat "$tmpf" >| "${user_hosts}" || rc=$?
       fi
     else
       # Fallback to the old, less robust method if the script is missing.
       verbose "Warning: ${merge_script} not found or not executable. Using simple sort."
-      if cat "${skel_hosts}" "${user_hosts}" | sort -u > "$tmpf"; then
-        cat "$tmpf" >| "${user_hosts}"
+      if sort -u "${skel_hosts}" "${user_hosts}" > "$tmpf"; then
+        cat "$tmpf" >| "${user_hosts}" || rc=$?
       fi
     fi
     rm -f "$tmpf"
+    return "${rc}"
   else
     # User does not have a known_hosts file, just copy the new one.
     cp "${skel_hosts}" "${user_hosts}"
@@ -165,8 +174,12 @@ save_prefs() {
 
 cleanup() {
   if [[ -x "${BASEDIR}/bin/prune-broken-symlinks.sh" ]]; then
-    "${BASEDIR}/bin/prune-broken-symlinks.sh" -y "${HOME}/.zshrc.d"
-    "${BASEDIR}/bin/prune-broken-symlinks.sh" -y "${HOME}/bin"
+    if [[ -d "${HOME}/.zshrc.d" ]]; then
+      "${BASEDIR}/bin/prune-broken-symlinks.sh" -y "${HOME}/.zshrc.d"
+    fi
+    if [[ -d "${HOME}/bin" ]]; then
+      "${BASEDIR}/bin/prune-broken-symlinks.sh" -y "${HOME}/bin"
+    fi
   fi
 }
 
@@ -177,11 +190,20 @@ verbose() {
 # Operations
 
 install_dotfiles() {
+  if [[ ! -d "${HOME}/.ssh" ]]; then
+    mkdir -p "${HOME}/.ssh"
+    chmod 0700 "${HOME}/.ssh"
+  fi
+  if [[ ! -d "${HOME}/.gnupg" ]]; then
+    mkdir -p "${HOME}/.gnupg"
+    chmod 0700 "${HOME}/.gnupg"
+  fi
   link_directory_contents "${BASEDIR}/dotfiles" "${HOME}" "."
   if [[ -d "${BASEDIR}/local_dotfiles" ]] ; then
     link_directory_contents "${BASEDIR}/local_dotfiles" "${HOME}" "."
   fi
   if [[ -d "${BASEDIR}/dotfile_overlays" ]] ; then
+    local dotfiledir
     for dotfiledir in "${BASEDIR}/dotfile_overlays/"* ; do
       if [[ -d "${dotfiledir}" ]] ; then
         link_directory_contents "${dotfiledir}" "${HOME}" "."
@@ -191,7 +213,7 @@ install_dotfiles() {
 }
 
 install_starship() {
-  if have_command starship ; then return 0 ; fi
+  if have_command starship || [[ -x "${LOCAL_BIN}/starship" ]] ; then return 0 ; fi
 
   if have_command brew ; then
     verbose "Attempting to install Starship via Homebrew..."
@@ -229,7 +251,10 @@ install_starship() {
     return 1
   fi
   local dl_hash
-  dl_hash="$(raw_sha256sum "${install_path}")"
+  if ! dl_hash="$(raw_sha256sum "${install_path}")"; then
+    rm -rf "${tmpd}"
+    return 1
+  fi
   if [[ "$dl_hash" != "${STARSHIP_INSTALL_HASH}" ]] ; then
     echo "Hash check failed!!" >&2
     echo "Expected: ${STARSHIP_INSTALL_HASH}, got ${dl_hash} on ${install_path}" >&2
@@ -243,13 +268,18 @@ install_starship() {
     fi
     echo "root installation failed, falling back to user-local" >&2
   fi
-  sh "${install_path}" -b "${LOCAL_BIN}"
+  local rc=0
+  sh "${install_path}" -b "${LOCAL_BIN}" || rc=$?
   rm -rf "${tmpd}"
+  return "${rc}"
 }
 
 install_main() {
-  if [[ -z "${SKEL_REEXECED:-}" ]] && [[ -d "${BASEDIR}/.git" ]] && have_command git ; then
-    if [[ -z "$(git -C "${BASEDIR}" status --porcelain)" ]]; then
+  if [[ -z "${SKEL_REEXECED:-}" ]] && [[ -e "${BASEDIR}/.git" ]] && have_command git ; then
+    local git_status
+    if ! git_status="$(git -C "${BASEDIR}" status --porcelain)"; then
+      echo "Skipping self-update: unable to check repository status." >&2
+    elif [[ -z "${git_status}" ]]; then
       local old_head new_head
       old_head="$(git -C "${BASEDIR}" rev-parse HEAD 2>/dev/null || true)"
       git -C "${BASEDIR}" pull --ff-only || true
@@ -296,9 +326,10 @@ install_main() {
     fi
 
     # try to update dotfile overlays
-    if [[ -d "${BASEDIR}/dotfile_overlays" ]] ; then
+    if [[ -d "${BASEDIR}/dotfile_overlays" ]] && have_command git ; then
+      local dotfiledir
       for dotfiledir in "${BASEDIR}/dotfile_overlays/"* ; do
-        if [[ -d "${dotfiledir}/.git" ]] ; then
+        if [[ -e "${dotfiledir}/.git" ]] ; then
           git -C "${dotfiledir}" pull --ff-only || true
         fi
       done
@@ -319,8 +350,20 @@ install_main() {
 }
 
 
+# Preserve environment variables explicitly passed by the caller so saved
+# preferences do not overwrite them.
+_ENV_BASEDIR="${BASEDIR:-}"
+_ENV_MINIMAL="${MINIMAL:-}"
+_ENV_INSTALL_KEYS="${INSTALL_KEYS:-}"
+_ENV_VERBOSE="${VERBOSE:-}"
+
 # Setup variables
 read_saved_prefs
+
+if [[ -n "${_ENV_BASEDIR}" ]]; then BASEDIR="${_ENV_BASEDIR}"; fi
+if [[ -n "${_ENV_MINIMAL}" ]]; then MINIMAL="${_ENV_MINIMAL}"; fi
+if [[ -n "${_ENV_INSTALL_KEYS}" ]]; then INSTALL_KEYS="${_ENV_INSTALL_KEYS}"; fi
+if [[ -n "${_ENV_VERBOSE}" ]]; then VERBOSE="${_ENV_VERBOSE}"; fi
 
 # Defaults if not passed in or saved.
 # TODO: use flags instead of environment variables.
