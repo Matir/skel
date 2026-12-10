@@ -2,9 +2,13 @@
 
 # shellcheck disable=SC2155,SC2223
 
+if [ -z "${BASH_VERSION:-}" ]; then
+  echo "Error: install.sh must be run with bash." >&2
+  exit 1
+fi
+
 set -o nounset
 set -o errexit
-set -o shwordsplit 2>/dev/null || true  # Make zsh behave like bash
 
 ORIG_ARGS=()
 if [[ $# -gt 0 ]]; then
@@ -15,7 +19,7 @@ HOME=${HOME:-$(cd ~ && pwd)}
 LOCAL_BIN="${HOME}/.local/bin"
 STARSHIP_INSTALL_HASH="52c64f14a558034ebeb1907ea9364e802b32474576fd3e68265f73bc33cc8fbb"
 
-# 1. Get the raw script path (handles Bash vs Zsh)
+# 1. Get the raw script path
 TARGET="${BASH_SOURCE[0]}"
 
 # 2. Loop to resolve symlinks completely
@@ -58,7 +62,13 @@ sudo_group() {
   if [[ "$(id -u)" -eq 0 ]] ; then
     return 0
   fi
-  have_command sudo && ( id -Gn | grep -q '\bsudo\b' )
+  if ! have_command sudo ; then
+    return 1
+  fi
+  if sudo -n true 2>/dev/null ; then
+    return 0
+  fi
+  id -Gn | grep -Eq '(^|[[:space:]])(sudo|wheel|admin)([[:space:]]|$)'
 }
 
 maybe_sudo() {
@@ -86,23 +96,29 @@ link_directory_contents() {
       -prune -o \( -type f -o -type l \) -print | \
     while IFS= read -r file ; do
       local TARGET="${DESTDIR}/${PREFIX}${file#"${SRCDIR}"/}"
+      if [[ -d "${TARGET}" && ! -L "${TARGET}" ]]; then
+        echo "Warning: Target ${TARGET} is an existing directory; skipping ${file}." >&2
+        continue
+      fi
       mkdir -p "$(dirname "${TARGET}")"
-      ln -s -f "${file}" "${TARGET}"
+      ln -s -f -n "${file}" "${TARGET}"
     done
 }
 
 install_gpg_keys() {
   have_command gpg || \
     return 0
-  local key
+  local key gpg_err
   for key in "${BASEDIR}"/keys/gpg/* ; do
     [[ -f "${key}" ]] || continue
-    gpg --import < "${key}" >/dev/null 2>&1
+    if ! gpg_err="$(gpg --import < "${key}" 2>&1 >/dev/null)" ; then
+      echo "Warning: Failed to import GPG key ${key}: ${gpg_err}" >&2
+    fi
   done
 }
 
 install_known_hosts() {
-  verbose 'Installing known hosts...' >&2
+  verbose 'Installing known hosts...'
   local skel_hosts="${BASEDIR}/keys/known_hosts"
   local user_hosts="${HOME}/.ssh/known_hosts"
   local merge_script="${BASEDIR}/skeltools/merge_known_hosts"
@@ -120,18 +136,24 @@ install_known_hosts() {
     # User has an existing known_hosts file, merge is required.
     local tmpf
     local rc=0
-    tmpf="$(mktemp)"
+    tmpf="$(mktemp "${HOME}/.ssh/.known_hosts.XXXXXX")"
     if [[ -x "${merge_script}" ]]; then
       # Use the robust awk script for merging.
       verbose "Merging known_hosts with authoritative script..."
       if "${merge_script}" "${skel_hosts}" "${user_hosts}" > "$tmpf"; then
-        cat "$tmpf" >| "${user_hosts}" || rc=$?
+        chmod 0600 "$tmpf"
+        mv -f "$tmpf" "${user_hosts}" || rc=$?
+      else
+        echo "Warning: ${merge_script} failed; leaving ${user_hosts} unchanged." >&2
       fi
     else
       # Fallback to the old, less robust method if the script is missing.
       verbose "Warning: ${merge_script} not found or not executable. Using simple sort."
       if sort -u "${skel_hosts}" "${user_hosts}" > "$tmpf"; then
-        cat "$tmpf" >| "${user_hosts}" || rc=$?
+        chmod 0600 "$tmpf"
+        mv -f "$tmpf" "${user_hosts}" || rc=$?
+      else
+        echo "Warning: Failed to merge ${user_hosts}; leaving unchanged." >&2
       fi
     fi
     rm -f "$tmpf"
@@ -152,7 +174,7 @@ install_keys() {
 }
 
 read_saved_prefs() {
-  local pref_file="${SCRIPT_DIR}/.installed-prefs"
+  local pref_file="${BASEDIR:-${SCRIPT_DIR}}/.installed-prefs"
   if [[ -f "${pref_file}" ]] ; then
     verbose "Loading saved skel preferences from ${pref_file}"
     # source is a bashism
@@ -259,19 +281,21 @@ install_starship() {
     echo "Hash check failed!!" >&2
     echo "Expected: ${STARSHIP_INSTALL_HASH}, got ${dl_hash} on ${install_path}" >&2
     rm -rf "${tmpd}"
-    return 1
+    # Return 2 on hash mismatch so caller treats it as fatal.
+    return 2
   fi
   if sudo_group ; then
-    if maybe_sudo sh "${install_path}" ; then
+    if maybe_sudo sh "${install_path}" -y ; then
       rm -rf "${tmpd}"
       return 0
     fi
     echo "root installation failed, falling back to user-local" >&2
   fi
-  local rc=0
-  sh "${install_path}" -b "${LOCAL_BIN}" || rc=$?
+  if ! sh "${install_path}" -y -b "${LOCAL_BIN}"; then
+    rm -rf "${tmpd}"
+    return 1
+  fi
   rm -rf "${tmpd}"
-  return "${rc}"
 }
 
 install_main() {
@@ -293,9 +317,28 @@ install_main() {
       echo "Skipping self-update: repository has local changes." >&2
     fi
   fi
-  [[ "$MINIMAL" = 1 ]] || {
+  # Update dotfile overlays before linking so updated overlays are included.
+  if [[ "$MINIMAL" != 1 ]] && [[ -d "${BASEDIR}/dotfile_overlays" ]] && have_command git ; then
+    local dotfiledir
+    for dotfiledir in "${BASEDIR}/dotfile_overlays/"* ; do
+      if [[ -e "${dotfiledir}/.git" ]] ; then
+        git -C "${dotfiledir}" pull --ff-only || true
+      fi
+    done
+  fi
+
+  install_dotfiles
+  link_directory_contents "${BASEDIR}/bin" "${HOME}/bin" ""
+
+  if [[ "$MINIMAL" != 1 ]]; then
     mkdir -p "${LOCAL_BIN}"
-    install_starship
+    local starship_rc=0
+    install_starship || starship_rc=$?
+    if [[ "${starship_rc}" -eq 2 ]]; then
+      return 1
+    elif [[ "${starship_rc}" -ne 0 ]]; then
+      echo "Warning: Starship installation failed; continuing." >&2
+    fi
 
     # Install vim-plug if not already present
     local VIM_PLUG_URL="https://raw.githubusercontent.com/junegunn/vim-plug/master/plug.vim"
@@ -306,7 +349,8 @@ install_main() {
       verbose "Installing vim-plug..."
       mkdir -p "${VIM_AUTOLOAD_DIR}"
       if have_command curl; then
-        curl -fsLo "${VIM_PLUG_FILE}" --create-dirs "${VIM_PLUG_URL}"
+        curl -fsLo "${VIM_PLUG_FILE}" --create-dirs "${VIM_PLUG_URL}" || \
+          echo "Warning: Failed to install vim-plug; continuing." >&2
       else
         echo "Error: curl not found. Cannot install vim-plug." >&2
       fi
@@ -319,29 +363,19 @@ install_main() {
     if [[ ! -d "${TPM_DIR}" ]]; then
       verbose "Installing TPM (Tmux Plugin Manager)..."
       if have_command git; then
-        git clone --depth 1 "${TPM_REPO}" "${TPM_DIR}"
+        git clone --depth 1 "${TPM_REPO}" "${TPM_DIR}" || \
+          echo "Warning: Failed to install TPM; continuing." >&2
       else
         echo "Error: git not found. Cannot install TPM." >&2
       fi
     fi
 
-    # try to update dotfile overlays
-    if [[ -d "${BASEDIR}/dotfile_overlays" ]] && have_command git ; then
-      local dotfiledir
-      for dotfiledir in "${BASEDIR}/dotfile_overlays/"* ; do
-        if [[ -e "${dotfiledir}/.git" ]] ; then
-          git -C "${dotfiledir}" pull --ff-only || true
-        fi
-      done
+    # macOS specific Homebrew bundle installation
+    if [[ "$(uname)" == "Darwin" ]] && have_command brew && [[ -f "${BASEDIR}/Brewfile" ]]; then
+      verbose "Checking Homebrew bundle..."
+      brew bundle install --file="${BASEDIR}/Brewfile" || \
+        echo "Warning: brew bundle install failed; continuing." >&2
     fi
-  }
-  install_dotfiles
-  link_directory_contents "${BASEDIR}/bin" "${HOME}/bin" ""
-
-  # macOS specific Homebrew bundle installation
-  if [[ "$(uname)" == "Darwin" ]] && have_command brew && [[ -f "${BASEDIR}/Brewfile" ]]; then
-    verbose "Checking Homebrew bundle..."
-    brew bundle install --file="${BASEDIR}/Brewfile"
   fi
 
   [[ "$INSTALL_KEYS" = 1 ]] && install_keys

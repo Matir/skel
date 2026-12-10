@@ -70,6 +70,7 @@ run_self_test() {
     local key1="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ8XoR7N7X5XoR7N7X5XoR7N7X5XoR7N7X5XoR7N7X5X key1"
     local key2="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL9YpS8O8Y6YpS8O8Y6YpS8O8Y6YpS8O8Y6YpS8O8Y6Y key2"
     local key_man="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIM0ZqT9P9Z7ZqT9P9Z7ZqT9P9Z7ZqT9P9Z7ZqT9P9Z7Z manual"
+    local key_unsupported="ssh-unsupported-test-algo AAAAC3NzaC1lZDI1NTE5AAAAIJ8XoR7N7X5XoR7N7X5XoR7N7X5XoR7N7X5XoR7N7X5X unsupported"
     local long_opt="environment=\"VAR=VERY_LONG_VALUE_THAT_EXCEEDS_TWENTY_CHARS\""
     
     echo "${key1}" > "${d1}/k1"
@@ -77,6 +78,7 @@ run_self_test() {
     echo "${key2}" > "${d2}/k2"
     echo "${long_opt} ${key1}" > "${d1}/k1_long"
     echo "${long_opt} ${key2}" > "${d1}/k2_long"
+    echo "${key_unsupported}" > "${d1}/k_unsupported"
     ln -s /dev/null "${d1}/masked"
     
     cat <<EOF > "${target}"
@@ -114,6 +116,9 @@ EOF
     
     echo -n "Check masking... "
     if ! grep -q "masked" "${target}"; then echo "OK"; else echo "FAIL"; exit 1; fi
+
+    echo -n "Check unsupported key skipping... "
+    if ! grep -q "unsupported" "${target}"; then echo "OK"; else echo "FAIL"; exit 1; fi
 
     echo -n "Check user comment preservation (not duplicated)... "
     local comment_count
@@ -160,7 +165,7 @@ else
 fi
 CLEANUP_FILES+=("${TMP_FILE}")
 
-# Reusable AWK function to extract the key signature: [options] <key-type> <base64>
+# Reusable AWK functions to extract the key signature and key type.
 # Respects quoted options containing spaces or key-type substrings.
 # shellcheck disable=SC2016
 AWK_SIG_FUNC='
@@ -191,7 +196,52 @@ function extract_sig(line,    i, c, in_q, esc, len, rest, tok1, a) {
     }
     return line
 }
+function extract_key_type(line,    i, c, in_q, esc, len, rest, tok1, a) {
+    sub(/^[[:space:]]+/, "", line)
+    len = length(line)
+    if (len == 0) return ""
+    in_q = 0; esc = 0; i = 1
+    while (i <= len) {
+        c = substr(line, i, 1)
+        if (esc) { esc = 0 }
+        else if (c == "\\" && in_q) { esc = 1 }
+        else if (c == "\"") { in_q = !in_q }
+        else if (!in_q && (c == " " || c == "\t")) { break }
+        i++
+    }
+    tok1 = substr(line, 1, i - 1)
+    rest = substr(line, i)
+    sub(/^[[:space:]]+/, "", rest)
+    if (tok1 ~ /^(ssh-|ecdsa-|sk-)/) {
+        return tok1
+    }
+    split(rest, a, /[[:space:]]+/)
+    if (a[1] ~ /^(ssh-|ecdsa-|sk-)/) {
+        return a[1]
+    }
+    return ""
+}
 '
+
+HAVE_SSH_KEYGEN=0
+if command -v ssh-keygen >/dev/null 2>&1; then
+    HAVE_SSH_KEYGEN=1
+fi
+
+SUPPORTED_KEY_TYPES=""
+if command -v ssh >/dev/null 2>&1; then
+    SUPPORTED_KEY_TYPES="$(ssh -Q key 2>/dev/null || true)"
+fi
+
+get_key_type() {
+    awk "${AWK_SIG_FUNC}"'{ print extract_key_type($0) }' <<< "${1}"
+}
+
+is_key_type_supported() {
+    local key_type="${1}"
+    [[ -n "${key_type}" && -n "${SUPPORTED_KEY_TYPES}" ]] && \
+        grep -qxF -- "${key_type}" <<< "${SUPPORTED_KEY_TYPES}"
+}
 
 # Build a map of key-signature -> user comments from the existing target file.
 # Comments above keys are preserved into the managed block (# Source: lines are excluded).
@@ -228,11 +278,21 @@ collect_keys() {
             [[ ! -e "${file}" && ! -L "${file}" ]] && continue
             if [[ -L "${file}" && "$(readlink "${file}")" == "/dev/null" ]]; then continue; fi
             [[ ! -f "${file}" || ! -s "${file}" ]] && continue
+            local base_name
+            base_name="$(basename "${file}")"
             while IFS= read -r line || [[ -n "${line}" ]]; do
                 [[ -z "${line}" || "${line}" =~ ^[[:space:]]*# ]] && continue
+                if [[ -n "${SUPPORTED_KEY_TYPES}" ]]; then
+                    local key_type
+                    key_type="$(get_key_type "${line}")"
+                    if [[ -n "${key_type}" ]] && ! is_key_type_supported "${key_type}"; then
+                        echo "WARNING: Skipping unsupported SSH key type '${key_type}' from ${base_name}" >&2
+                        continue
+                    fi
+                fi
                 # Use a specific delimiter that is unlikely to be in the key or filename
                 # If using tabs, ensure we only split on the first one in AWK
-                printf "%s\t%s\n" "$(basename "${file}")" "${line}"
+                printf "%s\t%s\n" "${base_name}" "${line}"
             done < "${file}"
         done
     done
@@ -356,13 +416,34 @@ rm -f "${MANAGED_SIGS_TMP}"
 
 echo "Validating proposed changes..."
 VALID=1
-while IFS= read -r line || [[ -n "${line}" ]]; do
-    [[ -z "${line}" || "${line}" =~ ^[[:space:]]*# ]] && continue
-    if ! printf '%s\n' "${line}" | ssh-keygen -l -f - >/dev/null 2>&1; then
-        echo "ERROR: Invalid SSH key detected: ${line}" >&2
-        VALID=0
-    fi
-done < "${TMP_FILE}"
+if [[ ${HAVE_SSH_KEYGEN} -eq 1 ]]; then
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        [[ -z "${line}" || "${line}" =~ ^[[:space:]]*# ]] && continue
+        if ! printf '%s\n' "${line}" | ssh-keygen -l -f - >/dev/null 2>&1; then
+            key_type="$(get_key_type "${line}")"
+            if [[ -n "${SUPPORTED_KEY_TYPES}" && -n "${key_type}" ]] && ! is_key_type_supported "${key_type}"; then
+                echo "WARNING: Skipping validation for unsupported SSH key type '${key_type}': ${line}" >&2
+            else
+                echo "ERROR: Invalid SSH key detected: ${line}" >&2
+                VALID=0
+            fi
+        fi
+    done < "${TMP_FILE}"
+elif [[ -n "${SUPPORTED_KEY_TYPES}" ]]; then
+    echo "WARNING: ssh-keygen not found; verifying key types with 'ssh -Q key'." >&2
+    while IFS= read -r line || [[ -n "${line}" ]]; do
+        [[ -z "${line}" || "${line}" =~ ^[[:space:]]*# ]] && continue
+        key_type="$(get_key_type "${line}")"
+        if [[ -z "${key_type}" ]]; then
+            echo "ERROR: Invalid SSH key detected: ${line}" >&2
+            VALID=0
+        elif ! is_key_type_supported "${key_type}"; then
+            echo "WARNING: Skipping validation for unsupported SSH key type '${key_type}': ${line}" >&2
+        fi
+    done < "${TMP_FILE}"
+else
+    echo "WARNING: Neither ssh-keygen nor ssh found; skipping key validation." >&2
+fi
 
 if command -v authorized-keys-test >/dev/null 2>&1; then
     if ! authorized-keys-test "${TMP_FILE}"; then
