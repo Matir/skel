@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# secbox: Auto-starting, hardened container wrapper for security testing CLIs.
+#
+# Environment overrides:
+#   SECBOX_RUNTIME   Container CLI to use (default: docker; works with podman too)
+#   SECBOX_NAME      Container name (default: secbox)
+#   SECBOX_IMAGE     Container image (default: secbox:latest)
+#   SECBOX_WORK      Host directory mounted at /work (default: $HOME/secbox-work)
+#   SECBOX_DOCKERFILE Directory containing Dockerfile for --build
+#   SECBOX_NETWORK   Optional container network name (e.g., an isolated egress-proxy net)
+#   SECBOX_PROXY     Optional HTTP/HTTPS proxy URL passed into the container
+
+RUNTIME="${SECBOX_RUNTIME:-docker}"
+CONTAINER="${SECBOX_NAME:-secbox}"
+IMAGE="${SECBOX_IMAGE:-secbox:latest}"
+WORKDIR="${SECBOX_WORK:-$HOME/secbox-work}"
+DOCKERFILE_DIR="${SECBOX_DOCKERFILE:-$HOME/Personal/hacks/docker/secbox}"
+LOCKFILE="${XDG_RUNTIME_DIR:-/tmp}/secbox-${CONTAINER}.lock"
+
+is_rootless_runtime() {
+  if [[ "$RUNTIME" == *podman* ]] || [[ "${DOCKER_HOST:-}" == *podman* ]]; then
+    return 0
+  fi
+  local info
+  info="$("$RUNTIME" info --format '{{.SecurityOptions}}' 2>/dev/null || true)"
+  [[ "$info" == *rootless* ]]
+}
+
+ensure_running() {
+  mkdir -p "$WORKDIR"
+  (
+    flock -x 9
+    local state
+    state="$("$RUNTIME" container inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)"
+    case "$state" in
+      true)
+        ;;
+      false)
+        "$RUNTIME" start "$CONTAINER" >/dev/null
+        ;;
+      *)
+        if ! "$RUNTIME" image inspect "$IMAGE" >/dev/null 2>&1; then
+          echo "secbox: image '$IMAGE' not found. Build it with: secbox --build" >&2
+          exit 1
+        fi
+
+        local run_args=(
+          -d
+          --name "$CONTAINER"
+          --read-only
+          --tmpfs "/tmp:rw,nosuid,nodev,size=1g"
+          --tmpfs "/home/secbox:rw,nosuid,nodev,size=512m"
+          --tmpfs "/root:rw,nosuid,nodev,size=512m"
+          --tmpfs "/var/tmp:rw,nosuid,nodev,size=512m"
+          --cap-drop=ALL
+          --cap-add=NET_RAW
+          --security-opt=no-new-privileges
+          --pids-limit=256
+          --memory=4g
+          --cpus=2
+          -v "$WORKDIR:/work"
+          -w /work
+        )
+
+        # Under rootless Podman/Docker, container UID 0 maps to the unprivileged host user
+        # and avoids subuid mapping issues on high host UIDs (>65535). Under rootful Docker,
+        # drop to a non-root user explicitly.
+        if is_rootless_runtime; then
+          run_args+=(-e HOME=/root)
+        else
+          local uid gid
+          uid="$(id -u)"
+          gid="$(id -g)"
+          if (( uid > 0 && uid < 65536 )); then
+            run_args+=(--user "${uid}:${gid}" -e HOME=/home/secbox)
+          else
+            run_args+=(--user secbox -e HOME=/home/secbox)
+          fi
+        fi
+
+        if [[ -n "${SECBOX_NETWORK:-}" ]]; then
+          run_args+=(--network "$SECBOX_NETWORK")
+        fi
+
+        if [[ -n "${SECBOX_PROXY:-}" ]]; then
+          run_args+=(
+            -e "HTTP_PROXY=$SECBOX_PROXY"
+            -e "HTTPS_PROXY=$SECBOX_PROXY"
+            -e "http_proxy=$SECBOX_PROXY"
+            -e "https_proxy=$SECBOX_PROXY"
+          )
+        fi
+
+        "$RUNTIME" run "${run_args[@]}" "$IMAGE" sleep infinity >/dev/null
+        ;;
+    esac
+  ) 9>"$LOCKFILE"
+}
+
+usage() {
+  cat <<'USAGE'
+Usage:
+  secbox <command> [args...]        Run a command inside the secbox container (auto-starts it)
+  secbox -- <command> [args...]     Same, explicitly separating secbox flags from command flags
+  secbox --build                    Build the secbox image from $SECBOX_DOCKERFILE
+  secbox --status                   Show container status and mounted work directory
+  secbox --shell                    Open an interactive bash shell in the container
+  secbox --reset                    Destroy and recreate the container (keeps $SECBOX_WORK)
+  secbox --stop                     Stop and remove the container
+USAGE
+}
+
+case "${1:-}" in
+  --build)
+    exec "$RUNTIME" build -t "$IMAGE" "$DOCKERFILE_DIR"
+    ;;
+  --status)
+    echo "runtime=$RUNTIME image=$IMAGE workdir=$WORKDIR"
+    "$RUNTIME" container inspect -f 'container={{.Name}} running={{.State.Running}} image={{.Config.Image}}' "$CONTAINER" 2>/dev/null \
+      || echo "container=/$CONTAINER running=not_created"
+    exit 0
+    ;;
+  --stop)
+    "$RUNTIME" rm -f "$CONTAINER" >/dev/null 2>&1 || true
+    exit 0
+    ;;
+  --reset)
+    "$RUNTIME" rm -f "$CONTAINER" >/dev/null 2>&1 || true
+    ensure_running
+    exit 0
+    ;;
+  --shell)
+    ensure_running
+    exec "$RUNTIME" exec -it "$CONTAINER" /bin/bash
+    ;;
+  ""|-h|--help)
+    usage
+    exit 0
+    ;;
+  --)
+    shift
+    ;;
+esac
+
+if [[ $# -eq 0 ]]; then
+  usage >&2
+  exit 1
+fi
+
+ensure_running
+
+exec_flags=(-i)
+if [[ -t 0 && -t 1 ]]; then
+  exec_flags+=(-t)
+fi
+
+exec "$RUNTIME" exec "${exec_flags[@]}" "$CONTAINER" "$@"
